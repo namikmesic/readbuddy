@@ -107,17 +107,35 @@ fn load_pdfium() -> Pdfium {
         Some(dev_dir.join("bin")), // Windows archive layout
     ];
 
+    // Remember why each attempt failed, so the final error explains itself.
+    let mut tried = Vec::new();
+
     for dir in candidates.into_iter().flatten() {
         let lib = Pdfium::pdfium_platform_library_name_at_path(&dir);
-        if let Ok(bindings) = Pdfium::bind_to_library(&lib) {
-            println!("Loaded PDFium from {}", lib.display());
-            return Pdfium::new(bindings);
+        if !lib.exists() {
+            tried.push(format!("  {}\n    -> file not found", lib.display()));
+            continue;
+        }
+        match Pdfium::bind_to_library(&lib) {
+            Ok(bindings) => {
+                println!("Loaded PDFium from {}", lib.display());
+                return Pdfium::new(bindings);
+            }
+            // File exists but the OS loader refused it: wrong CPU architecture,
+            // corrupted download, blocked by macOS security, ...
+            Err(e) => tried.push(format!("  {}\n    -> {e:?}", lib.display())),
         }
     }
 
     match Pdfium::bind_to_system_library() {
         Ok(bindings) => Pdfium::new(bindings),
-        Err(e) => panic!("Could not load PDFium ({e:?}). Run scripts/get-pdfium.sh first."),
+        Err(_) => {
+            tried.push("  system library paths\n    -> not found".into());
+            panic!(
+                "Could not load PDFium. Tried:\n{}\n\nRun scripts/get-pdfium.sh first.",
+                tried.join("\n")
+            )
+        }
     }
 }
 
