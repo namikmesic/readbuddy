@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ReadBuddy</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <button id="open">Open PDF…</button>
+      <span id="title">No file open</span>
+      <nav>
+        <button id="prev" disabled>◀</button>
+        <span id="pageinfo"></span>
+        <button id="next" disabled>▶</button>
+      </nav>
+    </header>
+    <main id="viewport">
+      <img id="page" alt="" />
+      <p id="error" hidden></p>
+    </main>
+    <script src="main.js"></script>
+  </body>
+</html>
