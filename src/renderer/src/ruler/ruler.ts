@@ -10,12 +10,11 @@
 //          matches the blur: low for strong blur, full for light). A live backdrop blur would smear the
 //          page's white into the dark background and fade out near the window
 //          edges, because it can only see what's on screen. Each piece has a role:
+//            pages already read    no veil, sharp (also the left page of a spread
+//                                  once you're on the right one)
 //            current page          frosted from the paper edge down (a CSS mask
 //                                  starts at --y1, updated every animation frame)
-//            pages after it, and   fully frosted, so the only sharp text is where
-//            the other page of a   you're reading
-//            two-page spread
-//            pages before it       no veil, sharp
+//            pages after it        fully frosted
 //
 // The paper always spans whole lines: it starts under the last line of the current
 // unit, even if the next sentence begins on that line.
@@ -534,15 +533,12 @@ export class ReadingRuler {
   private writeWindow(): void {
     if (!this.win) return
     const edge = this.win.bottom
-    const current = this.pageBoxes.find((p) => p.page === this.cur?.page)?.box
+    const reading = this.cur?.page ?? 0
     let used = 0
     for (const { page, box } of this.pageBoxes) {
-      let role: 'none' | 'full' | 'paper'
-      if (current && Math.abs(box.top - current.top) < 2) {
-        role = page === this.cur?.page ? 'paper' : 'full' // same row: two-page spread
-      } else if (box.bottom <= edge) role = 'none' // already read: sharp
-      else if (box.top >= edge) role = 'full' // still to come: frosted
-      else role = 'paper' // the edge is on this page (while gliding across pages)
+      // By reading order, the same in every layout: what you've read stays sharp,
+      // the page you're on is covered from the paper edge down, the rest is covered.
+      const role: 'none' | 'full' | 'paper' = page < reading ? 'none' : page > reading ? 'full' : 'paper'
       if (role === 'none') continue
       const copy = this.blurredCopy(page)
       if (!copy) continue // not drawn by PDF.js yet: nothing to blur
