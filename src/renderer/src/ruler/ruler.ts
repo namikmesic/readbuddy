@@ -6,8 +6,8 @@
 // lets clicks and text selection pass through). Inside it:
 //
 //   veils  the "paper": a blurred copy of each page laid exactly over it. The copy
-//          is made once, right after PDF.js draws the page (at quarter resolution:
-//          once blurred, nobody can tell). A live backdrop blur would smear the
+//          is made once, right after PDF.js draws the page (at a resolution that
+//          matches the blur: low for strong blur, full for light). A live backdrop blur would smear the
 //          page's white into the dark background and fade out near the window
 //          edges, because it can only see what's on screen. Each piece has a role:
 //            current page          frosted from the paper edge down (a CSS mask
@@ -28,7 +28,7 @@ export interface RulerSettings {
   enabled: boolean
   /** Move the paper by a line, a sentence or a paragraph. */
   step: StepMode
-  /** 0–20 px: how strongly the text under the paper is blurred. */
+  /** 1–20 px: how strongly the text under the paper is blurred. */
   blur: number
   /** 'fixed': the paper edge stays at one height on screen and the book slides
    *  up underneath. 'edges': the paper moves down; the book scrolls near the edge. */
@@ -578,20 +578,25 @@ export class ReadingRuler {
     const cached = this.blurred.get(page)
     if (cached && cached.source === source && cached.blur === blur) return cached.canvas
 
-    const scale = 0.25 // quarter resolution: invisible once blurred, 16x less work
+    // Resolution follows the blur. A low-res copy is fine (and fast) when the blur
+    // is strong enough to hide its pixels: we need at least ~2 copy pixels of blur.
+    // A light blur needs a sharper copy, up to the page's full resolution,
+    // otherwise you see blocky, stretched text instead of a soft blur.
+    const cssWidth = source.clientWidth || source.width
+    const sourcePerCss = source.width / cssWidth // e.g. 2 on a Retina screen
+    const perCss = Math.min(sourcePerCss, Math.max(0.25, 2 / Math.max(blur, 0.1)))
     const canvas = cached?.canvas ?? document.createElement('canvas')
     canvas.className = 'ruler-blurred'
-    canvas.width = Math.max(1, Math.round(source.width * scale))
-    canvas.height = Math.max(1, Math.round(source.height * scale))
+    canvas.width = Math.max(1, Math.round(cssWidth * perCss))
+    canvas.height = Math.max(1, Math.round((source.height / sourcePerCss) * perCss))
     const ctx = canvas.getContext('2d')
     if (!ctx) return null
     // Paper white underneath, so the blur's soft edge fades to white, not to see-through.
     ctx.fillStyle = '#fff'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.imageSmoothingQuality = 'high'
     // The setting is in CSS pixels; convert to this copy's pixels.
-    const cssWidth = source.clientWidth || source.width
-    const px = blur * (canvas.width / cssWidth)
-    ctx.filter = px > 0 ? `blur(${px}px)` : 'none'
+    ctx.filter = blur > 0 ? `blur(${blur * perCss}px)` : 'none'
     ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
     this.blurred.set(page, { canvas, source, blur })
     return canvas

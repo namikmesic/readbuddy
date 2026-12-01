@@ -40,7 +40,7 @@ export function loadRulerSettings(): RulerSettings {
   if (raw.step === 'line' || raw.step === 'sentence' || raw.step === 'paragraph') saved.step = raw.step
   if (raw.follow === 'fixed' || raw.follow === 'edges') saved.follow = raw.follow
   if (typeof raw.edgeAt === 'number') saved.edgeAt = raw.edgeAt
-  if (typeof raw.blur === 'number') saved.blur = raw.blur
+  if (typeof raw.blur === 'number') saved.blur = Math.min(20, Math.max(1, raw.blur))
   return saved
 }
 
