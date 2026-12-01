@@ -1,0 +1,57 @@
+// Zoom presets ("Fit width", "Fit page") that work for books with mixed page sizes.
+//
+// PDF.js uses ONE zoom factor for all pages, and its own presets compute it from
+// the page you're currently on. Books often start with a small scanned cover, so
+// "fit width" on page 1 blows every inner page up to twice the window width.
+// Instead we fit the book's *typical* page size (the most common one).
+
+import type { PDFDocumentProxy } from 'pdfjs-dist'
+
+export type ZoomMode = 'page-width' | 'page-fit' | 'custom'
+
+export interface PageSize {
+  width: number
+  height: number
+}
+
+/** PDF.js renders 1 PDF point (1/72 inch) as 96/72 CSS pixels at 100% zoom. */
+const PDF_TO_CSS = 96 / 72
+/** Room for the scrollbar and page shadow (PDF.js uses the same idea). */
+const H_PADDING = 40
+const V_PADDING = 24
+
+/** Most common page size, sampled from up to ~40 pages spread across the book. */
+export async function typicalPageSize(doc: PDFDocumentProxy): Promise<PageSize> {
+  const n = doc.numPages
+  const pick = new Set<number>()
+  for (let i = 1; i <= Math.min(n, 20); i++) pick.add(i)
+  const step = Math.max(1, Math.floor(n / 20))
+  for (let i = 1; i <= n; i += step) pick.add(i)
+
+  const counts = new Map<string, { size: PageSize; count: number }>()
+  for (const pageNumber of pick) {
+    const { width, height } = (await doc.getPage(pageNumber)).getViewport({ scale: 1 })
+    const key = `${Math.round(width)}x${Math.round(height)}`
+    const entry = counts.get(key) ?? { size: { width, height }, count: 0 }
+    entry.count++
+    counts.set(key, entry)
+  }
+  // Most frequent; on a tie, the larger page (so the bigger one still fits).
+  const best = [...counts.values()].sort(
+    (a, b) => b.count - a.count || b.size.width * b.size.height - a.size.width * a.size.height
+  )[0]
+  return best.size
+}
+
+/** The zoom factor for a preset, given the visible area and pages per row. */
+export function presetScale(
+  mode: 'page-width' | 'page-fit',
+  page: PageSize,
+  container: { clientWidth: number; clientHeight: number },
+  pagesPerRow: number
+): number {
+  const widthScale = (container.clientWidth - H_PADDING) / (page.width * PDF_TO_CSS * pagesPerRow)
+  if (mode === 'page-width') return widthScale
+  const heightScale = (container.clientHeight - V_PADDING) / (page.height * PDF_TO_CSS)
+  return Math.min(widthScale, heightScale)
+}

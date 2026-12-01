@@ -13,6 +13,7 @@ import './styles.css'
 import type { OpenedBook } from '../../shared/api'
 import { ReadingRuler, type RulerSettings } from './ruler/ruler'
 import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
+import { presetScale, typicalPageSize, type PageSize } from './zoom'
 
 // Parsing happens in a Web Worker (a background thread), so big books don't freeze the UI.
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -48,6 +49,10 @@ let currentTask: pdfjs.PDFDocumentLoadingTask | null = null
 let fingerprint = ''
 /** Saved state to restore once the new document's pages are laid out. */
 let restoreOnInit: ReturnType<typeof loadBookState> = null
+/** 'page-width' / 'page-fit' (re-fitted on resize) or 'custom' (a fixed zoom). */
+let zoomMode: 'page-width' | 'page-fit' | 'custom' = 'page-width'
+/** The book's most common page size, used for the fit presets. */
+let typicalSize: PageSize | null = null
 
 async function openBook(book: OpenedBook): Promise<void> {
   hideError()
@@ -68,6 +73,7 @@ async function openBook(book: OpenedBook): Promise<void> {
     // A PDF's fingerprint is an ID stored in the file: same book, same ID, even if renamed.
     fingerprint = doc.fingerprints[0] ?? book.path
     restoreOnInit = loadBookState(fingerprint)
+    typicalSize = await typicalPageSize(doc).catch(() => null)
 
     ruler.setDocument(doc)
     viewer.setDocument(doc)
@@ -99,7 +105,7 @@ function rememberPosition(): void {
   if (!currentDoc || !fingerprint) return
   saveBookState(fingerprint, {
     page: viewer.currentPageNumber,
-    scale: viewer.currentScaleValue,
+    scale: zoomMode === 'custom' ? String(viewer.currentScale) : zoomMode,
     spread: viewer.spreadMode,
     ruler: ruler.position ?? undefined
   })
@@ -111,7 +117,7 @@ eventBus.on('pagesinit', () => {
   restoreOnInit = null
   viewer.spreadMode = saved?.spread ?? 0
   spreadSelect.value = String(viewer.spreadMode)
-  viewer.currentScaleValue = saved?.scale ?? 'page-width'
+  applyZoom(saved?.scale ?? 'page-width')
   if (saved?.page) viewer.currentPageNumber = saved.page
 
   if (settings.enabled) {
@@ -126,9 +132,10 @@ eventBus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => {
   rememberPosition()
 })
 
-eventBus.on('scalechanging', ({ scale, presetValue }: { scale: number; presetValue?: string }) => {
+eventBus.on('scalechanging', ({ scale }: { scale: number }) => {
   // Show the preset ("Fit width") if one is active, otherwise the exact percentage.
-  const match = [...zoomSelect.options].find((o) => o.value === (presetValue ?? String(scale)))
+  const wanted = zoomMode === 'custom' ? String(scale) : zoomMode
+  const match = [...zoomSelect.options].find((o) => o.value === wanted)
   if (match && match !== zoomCustom) {
     zoomSelect.value = match.value
     zoomCustom.hidden = true
@@ -152,16 +159,41 @@ pageInput.addEventListener('change', () => {
   else pageInput.value = String(viewer.currentPageNumber)
 })
 
+// --- Zoom ------------------------------------------------------------------------
+function applyZoom(value: string): void {
+  if (value === 'page-width' || value === 'page-fit') {
+    zoomMode = value
+    const pagesPerRow = viewer.spreadMode === 0 ? 1 : 2
+    if (typicalSize) viewer.currentScale = presetScale(value, typicalSize, container, pagesPerRow)
+    else viewer.currentScaleValue = value // fall back to PDF.js's own preset
+  } else {
+    zoomMode = 'custom'
+    viewer.currentScaleValue = value
+  }
+}
+
+function zoomBy(direction: 1 | -1): void {
+  zoomMode = 'custom'
+  if (direction > 0) viewer.increaseScale()
+  else viewer.decreaseScale()
+}
+
+// Window resized: re-fit if a fit preset is active.
+new ResizeObserver(() => {
+  if (currentDoc && zoomMode !== 'custom') applyZoom(zoomMode)
+}).observe(container)
+
 zoomSelect.addEventListener('change', () => {
-  viewer.currentScaleValue = zoomSelect.value
+  applyZoom(zoomSelect.value)
+  zoomSelect.blur()
 })
-$('zoom-in').addEventListener('click', () => viewer.increaseScale())
-$('zoom-out').addEventListener('click', () => viewer.decreaseScale())
+$('zoom-in').addEventListener('click', () => zoomBy(1))
+$('zoom-out').addEventListener('click', () => zoomBy(-1))
 
 spreadSelect.addEventListener('change', () => {
   viewer.spreadMode = Number(spreadSelect.value)
   // Re-apply the zoom preset so "Fit width" now fits two pages.
-  viewer.currentScaleValue = viewer.currentScaleValue
+  applyZoom(zoomMode === 'custom' ? String(viewer.currentScale) : zoomMode)
   rememberPosition()
   spreadSelect.blur() // give the keyboard back to reading
 })
@@ -240,9 +272,9 @@ document.addEventListener('keydown', (e) => {
 
   // Zoom: Cmd/Ctrl + = - 0
   if (e.metaKey || e.ctrlKey) {
-    if (e.key === '=' || e.key === '+') viewer.increaseScale()
-    else if (e.key === '-') viewer.decreaseScale()
-    else if (e.key === '0') viewer.currentScaleValue = 'page-width'
+    if (e.key === '=' || e.key === '+') zoomBy(1)
+    else if (e.key === '-') zoomBy(-1)
+    else if (e.key === '0') applyZoom('page-width')
     else return
     e.preventDefault()
     return
