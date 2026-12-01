@@ -5,6 +5,7 @@
   "description": "PDF/e-book reader with an integrated AI assistant",
   "main": "./out/main/index.js",
   "scripts": {
+    "postinstall": "install-electron",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite build && electron .",

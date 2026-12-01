@@ -41,7 +41,7 @@ npm run dev                    # live-reloading dev mode
 npm start -- ~/books/some.pdf  # build, then open a file straight away
 ```
 
-Electron downloads its own binary the first time it runs.
+`npm install` also downloads the Electron binary (~100 MB), so the first install takes a minute.
 
 - **Open:** button, ⌘O / Ctrl+O, or "Open With" on macOS
 - **Zoom:** ⌘+ / ⌘− (Ctrl on Windows/Linux), ⌘0 for fit width
