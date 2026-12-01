@@ -236,22 +236,6 @@ kbd {
   mask-image: linear-gradient(to bottom, transparent calc(var(--y1) - var(--fy)), #000 var(--y1));
 }
 
-/* Patches veil the rest of the first/last line, outside the sentence.
-   A short soft edge toward the sentence, a slight one top and bottom. */
-.ruler-patch {
-  transition: transform var(--dur) var(--ease), width var(--dur) var(--ease),
-    height var(--dur) var(--ease), opacity var(--dur) var(--ease);
-  mask-composite: intersect;
-}
-.ruler-patch.start {
-  mask-image: linear-gradient(to right, #000 calc(100% - var(--fp)), transparent),
-    linear-gradient(to bottom, transparent, #000 2px, #000 calc(100% - 2px), transparent);
-}
-.ruler-patch.end {
-  mask-image: linear-gradient(to left, #000 calc(100% - var(--fp)), transparent),
-    linear-gradient(to bottom, transparent, #000 2px, #000 calc(100% - 2px), transparent);
-}
-
 .ruler-instant, .ruler-instant > div { transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .ruler-layer > div { transition: none !important; }

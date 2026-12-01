@@ -9,8 +9,10 @@
 //            out of it by a CSS mask. The window edges are CSS custom properties
 //            (--y0 --y1 --x0 --x1) registered with @property, so the browser can
 //            animate them smoothly.
-//   patches  two small frosted pieces that cover the parts of the first/last line
-//            that belong to the neighbouring sentences.
+//
+// The window always shows whole lines: from the line where the sentence starts to
+// the line where it ends. Neighbouring sentences sharing those lines show too; the
+// next step simply moves on to the next sentence's lines.
 //
 // The veil only covers a band of a few screens around the reading position (a
 // frosted layer the height of a 1000-page book would be needlessly expensive).
@@ -99,8 +101,6 @@ export class ReadingRuler {
 
   private readonly layer = document.createElement('div')
   private readonly veil = document.createElement('div')
-  private readonly patchStart = document.createElement('div')
-  private readonly patchEnd = document.createElement('div')
 
   /** Called whenever the ruler moves (for saving the reading position). */
   onMove: (pos: RulerPosition) => void = () => {}
@@ -112,9 +112,7 @@ export class ReadingRuler {
   ) {
     this.layer.className = 'ruler-layer'
     this.veil.className = 'ruler-veil'
-    this.patchStart.className = 'ruler-patch start'
-    this.patchEnd.className = 'ruler-patch end'
-    this.layer.append(this.veil, this.patchStart, this.patchEnd)
+    this.layer.append(this.veil)
     this.layer.hidden = true
     this.layer.style.setProperty('--dur', `${DURATION}ms`)
     container.append(this.layer)
@@ -345,6 +343,10 @@ export class ReadingRuler {
     let units = await this.unitsOf(page)
     // A window of N lines advances by N lines, like moving the paper down.
     let remaining = paragraph ? Infinity : this.settings.step === 'line' ? this.settings.lines : 1
+    // Sentences show whole lines, so a short sentence on the very same line(s)
+    // would look like no movement at all: skip those.
+    const linesOf = (u: Unit): string => `${u.rows[0].line}-${u.rows[u.rows.length - 1].line}`
+    const shown = `${page}:${linesOf(units[unit])}`
 
     for (let guard = 0; guard < 10000; guard++) {
       unit += dir
@@ -358,6 +360,8 @@ export class ReadingRuler {
         // Forward: the next paragraph start. Backward: the start of the current
         // paragraph, or of the previous one if we're already at a start.
         if (units[unit].paraStart) break
+      } else if (`${page}:${linesOf(units[unit])}` === shown) {
+        continue // same lines as now: nothing would visibly change
       } else if (--remaining <= 0) {
         break
       }
@@ -421,23 +425,7 @@ export class ReadingRuler {
       bottom: Y(Math.max(...lines.map((l) => l.bottom))) + padY
     }
 
-    // Patches: the parts of the first/last line outside the sentence.
-    const first = rows[0]
-    const last = rows[rows.length - 1]
-    const firstLine = lines[0]
-    const lastLine = lines[lines.length - 1]
-    const gapBelowFirst = lines.length > 1 ? (Y(lines[1].top) - Y(firstLine.bottom)) / 2 : padY
-    const gapAboveLast = lines.length > 1 ? (Y(lastLine.top) - Y(lines[lines.length - 2].bottom)) / 2 : padY
-    const start: Box | null =
-      first.x0 > firstLine.left + 1
-        ? { left: hole.left, right: X(first.x0) - size * 0.1, top: hole.top, bottom: Y(firstLine.bottom) + gapBelowFirst }
-        : null
-    const end: Box | null =
-      last.x1 < lastLine.right - 1
-        ? { left: X(last.x1) + size * 0.15, right: hole.right, top: Y(lastLine.top) - gapAboveLast, bottom: hole.bottom }
-        : null
-
-    return { hole, start, end, size }
+    return { hole, size }
   }
 
   private isOnScreen(cur: Cursor): boolean {
@@ -468,7 +456,7 @@ export class ReadingRuler {
     this.layer.style.width = `${layerW}px`
     this.layer.style.height = `${layerH}px`
 
-    // Look: tint strength + frosted blur, shared by veil and patches via CSS variables.
+    // Look: tint strength + frosted blur, set as CSS variables.
     const s = strength / 100
     const tint =
       style === 'paper' ? `rgba(var(--paper-rgb), ${0.45 + s * 0.55})` : `rgba(14, 14, 18, ${0.04 + s * 0.76})`
@@ -478,7 +466,6 @@ export class ReadingRuler {
     // neighbouring lines are fully covered; sideways there's only margin, so it can be wider.
     this.layer.style.setProperty('--fy', `${Math.max(2, g.size * 0.22)}px`)
     this.layer.style.setProperty('--fx', `${Math.max(4, g.size * 0.55)}px`)
-    this.layer.style.setProperty('--fp', `${Math.max(3, g.size * 0.3)}px`)
     this.veil.classList.toggle('paper', style === 'paper')
     this.veil.classList.toggle('spotlight', style === 'spotlight')
 
@@ -521,19 +508,9 @@ export class ReadingRuler {
       this.veil.style.setProperty('--y1', `${g.hole.bottom - band.top}px`)
       this.veil.style.setProperty('--x0', `${g.hole.left}px`)
       this.veil.style.setProperty('--x1', `${g.hole.right}px`)
-      this.placePatch(this.patchStart, style === 'spotlight' ? g.start : null)
-      this.placePatch(this.patchEnd, g.end)
     }
     if (animate) setWindow()
     else this.instantly(this.layer, setWindow)
-  }
-
-  private placePatch(el: HTMLElement, box: Box | null): void {
-    el.style.opacity = box ? '1' : '0'
-    if (!box) return
-    el.style.transform = `translate(${box.left}px, ${box.top}px)`
-    el.style.width = `${Math.max(0, box.right - box.left)}px`
-    el.style.height = `${Math.max(0, box.bottom - box.top)}px`
   }
 
   /** Apply style changes with transitions switched off (for jumps, zoom, resize). */

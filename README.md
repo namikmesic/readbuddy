@@ -66,7 +66,7 @@ A focus aid, like holding a sheet of paper under what you're reading, except it 
 - **Scrolling:** "Stays put" keeps your reading spot at one height on screen while the page glides under it (the window and the scroll share one easing curve, so they move as one); "At edges" moves the window down the screen.
 - Settings, plus page, zoom, layout and reading position per book, are remembered.
 
-Sentences come from `Intl.Segmenter` (the browser's built-in sentence splitter), with fixes for abbreviations like "e.g." and tiny fragments; code listings go line by line. PDFs only give the width of each text fragment, not each letter, so where a sentence starts or ends mid-line is estimated from typical letter widths.
+Sentences come from `Intl.Segmenter` (the browser's built-in sentence splitter), with fixes for abbreviations like "e.g." and tiny fragments; code listings go line by line. The window always shows whole lines, from the line where a sentence starts to the line where it ends; a short sentence on the very same lines is skipped, since nothing would visibly change.
 
 How it finds lines: PDFs don't contain lines, only text fragments at coordinates. `src/renderer/src/ruler/lines.ts` rebuilds them from geometry: it groups fragments by height, detects column gutters, orders lines column by column, and marks paragraph starts by indentation, spacing or a short previous line.
 
