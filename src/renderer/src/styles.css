@@ -81,6 +81,9 @@ button:hover { border-color: var(--muted); }
   position: absolute;
   inset: var(--toolbar-h) 0 0 0;
   overflow: auto;
+  /* Makes the container the "backdrop root": the ruler's blur only samples the
+     pages, never the toolbar above (which would smear its colors in). */
+  clip-path: inset(0);
 }
 .pdfViewer { padding: 16px 0; }
 .pdfViewer .page {
@@ -133,7 +136,7 @@ button[aria-pressed="true"] {
   top: calc(var(--toolbar-h) + 6px);
   right: 12px;
   z-index: 100;
-  width: 340px;
+  width: 380px;
   max-width: calc(100vw - 24px);
   padding: 14px;
   display: flex;
@@ -197,40 +200,66 @@ kbd {
   z-index: 10;
   overflow: hidden;
   pointer-events: none;
+  --ease: cubic-bezier(0.37, 0, 0.63, 1); /* ease-in-out-sine: gentle start and stop */
 }
 .ruler-layer > div {
   position: absolute;
   top: 0;
   left: 0;
-  /* Short glide when moving line to line; easier to follow than a jump. */
-  transition: transform 120ms ease-out, width 120ms ease-out, height 120ms ease-out;
+  /* Frosted glass: tint + blur of whatever is behind (set from JS). */
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-filter);
 }
+
+/* The window edges are registered custom properties, so they can be animated. */
+@property --y0 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --y1 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --x0 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --x1 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+
+.ruler-veil {
+  transition: --y0 var(--dur) var(--ease), --y1 var(--dur) var(--ease),
+    --x0 var(--dur) var(--ease), --x1 var(--dur) var(--ease);
+}
+/* Spotlight: frosted everywhere except a soft-edged window. Two gradient masks,
+   added together: "outside the window's rows" + "outside the window's columns".
+   The fades run inward from the window edge (--fy / --fx). */
+.ruler-veil.spotlight {
+  mask-image:
+    linear-gradient(to bottom, #000 var(--y0), transparent calc(var(--y0) + var(--fy)),
+      transparent calc(var(--y1) - var(--fy)), #000 var(--y1)),
+    linear-gradient(to right, #000 var(--x0), transparent calc(var(--x0) + var(--fx)),
+      transparent calc(var(--x1) - var(--fx)), #000 var(--x1));
+}
+/* Paper: frosted only below the window, like a sheet held under the sentence. */
+.ruler-veil.paper {
+  mask-image: linear-gradient(to bottom, transparent calc(var(--y1) - var(--fy)), #000 var(--y1));
+}
+
+/* Patches veil the rest of the first/last line, outside the sentence.
+   A short soft edge toward the sentence, a slight one top and bottom. */
+.ruler-patch {
+  transition: transform var(--dur) var(--ease), width var(--dur) var(--ease),
+    height var(--dur) var(--ease), opacity var(--dur) var(--ease);
+  mask-composite: intersect;
+}
+.ruler-patch.start {
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--fp)), transparent),
+    linear-gradient(to bottom, transparent, #000 2px, #000 calc(100% - 2px), transparent);
+}
+.ruler-patch.end {
+  mask-image: linear-gradient(to left, #000 calc(100% - var(--fp)), transparent),
+    linear-gradient(to bottom, transparent, #000 2px, #000 calc(100% - 2px), transparent);
+}
+
+.ruler-instant, .ruler-instant > div { transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
-  .ruler-layer > div { transition: none; }
+  .ruler-layer > div { transition: none !important; }
 }
 
-/* Spotlight: a clear window; its giant shadow dims everything else. */
-.ruler-spot {
-  border-radius: 4px;
-  box-shadow: 0 0 0 100000px rgba(0, 0, 0, var(--dim, 0.5));
-}
-
-/* Paper: covers everything below the line, with a soft edge like a real sheet. */
-.ruler-paper {
-  background: var(--paper);
-  border-top: 1px solid rgba(0, 0, 0, 0.12);
-  box-shadow: 0 -3px 8px rgba(0, 0, 0, 0.18);
-}
-:root { --paper: #f6f3ec; }
+:root { --paper-rgb: 246, 243, 236; }
 @media (prefers-color-scheme: dark) {
-  :root { --paper: #2a2a2c; }
+  :root { --paper-rgb: 42, 42, 44; }
 }
 
-.ruler-underline { border-radius: 2px; }
-
-/* Tint: multiply keeps black text crisp while coloring the paper behind it. */
-.ruler-tint {
-  border-radius: 3px;
-  mix-blend-mode: multiply;
-}
 .range-ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: -2px; }

@@ -216,12 +216,13 @@ function syncRulerUi(): void {
     }
   }
   select('ruler-style', settings.style)
+  select('ruler-step', settings.step)
   select('ruler-lines', String(settings.lines))
-  select('ruler-color', settings.color)
   select('ruler-follow', settings.follow)
   $<HTMLInputElement>('ruler-strength').value = String(settings.strength)
+  $<HTMLInputElement>('ruler-blur').value = String(settings.blur)
   $<HTMLInputElement>('ruler-anchor').value = String(settings.anchor)
-  $('ruler-color-row').hidden = settings.style !== 'underline' && settings.style !== 'tint'
+  $('ruler-lines-row').hidden = settings.step !== 'line'
   $('ruler-anchor-row').hidden = settings.follow !== 'fixed'
 }
 syncRulerUi()
@@ -246,11 +247,14 @@ const onPick = (groupId: string, apply: (value: string) => void): void => {
   })
 }
 onPick('ruler-style', (v) => updateSettings({ style: v as RulerSettings['style'], enabled: true }))
+onPick('ruler-step', (v) => updateSettings({ step: v as RulerSettings['step'] }))
 onPick('ruler-lines', (v) => updateSettings({ lines: Number(v) as RulerSettings['lines'] }))
-onPick('ruler-color', (v) => updateSettings({ color: v }))
 onPick('ruler-follow', (v) => updateSettings({ follow: v as RulerSettings['follow'] }))
 $<HTMLInputElement>('ruler-strength').addEventListener('input', (e) =>
   updateSettings({ strength: Number((e.target as HTMLInputElement).value) })
+)
+$<HTMLInputElement>('ruler-blur').addEventListener('input', (e) =>
+  updateSettings({ blur: Number((e.target as HTMLInputElement).value) })
 )
 $<HTMLInputElement>('ruler-anchor').addEventListener('input', (e) =>
   updateSettings({ anchor: Number((e.target as HTMLInputElement).value) })
@@ -281,8 +285,8 @@ document.addEventListener('keydown', (e) => {
   }
 
   // Don't steal keys while typing in the page box or using a control.
-  const t = e.target as HTMLElement
-  if (t.matches('input, select, textarea') || e.altKey) return
+  const t = e.target
+  if ((t instanceof Element && t.matches('input, select, textarea')) || e.altKey) return
 
   if (e.key === 'Escape' && !rulerPanel.hidden) {
     setPanelOpen(false)
@@ -301,7 +305,8 @@ document.addEventListener('keydown', (e) => {
   else if ((key === 'ArrowUp' && e.shiftKey) || key === '[' || key === '{') ruler.prevParagraph()
   else if (key === 'ArrowDown' || key === 'j') ruler.next()
   else if (key === 'ArrowUp' || key === 'k') ruler.prev()
-  else if (key === '1' || key === '2' || key === '3') updateSettings({ lines: Number(key) as 1 | 2 | 3 })
+  else if (key === 's' || key === 'S') updateSettings({ step: settings.step === 'sentence' ? 'line' : 'sentence' })
+  else if (key === '1' || key === '2' || key === '3') updateSettings({ lines: Number(key) as 1 | 2 | 3, step: 'line' })
   else handled = false
   if (handled) e.preventDefault()
 })

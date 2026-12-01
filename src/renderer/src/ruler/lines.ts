@@ -23,8 +23,18 @@ export interface Rect {
   bottom: number
 }
 
+/** Where a piece of the line's text sits horizontally. */
+export interface TextSpan {
+  start: number // offset into Line.text
+  end: number
+  left: number
+  right: number
+}
+
 export interface Line extends Rect {
   text: string
+  /** The original fragments of the line, so text offsets can be mapped to x. */
+  spans: TextSpan[]
   /** Typical font size of the line, in the same units as the coordinates. */
   size: number
   /** Horizontal extent of the column/text block this line belongs to. */
@@ -49,9 +59,17 @@ export interface ViewportLike {
   transform: number[]
 }
 
+interface Part {
+  text: string
+  left: number
+  right: number
+  size: number
+}
+
 interface Frag extends Rect {
   text: string
   size: number
+  parts: Part[]
 }
 
 interface Row {
@@ -93,6 +111,54 @@ function mostCommon(xs: number[]): number | null {
   return best
 }
 
+/** Join a line's fragments into one string, remembering where each one sits. */
+function composeText(parts: Part[]): { text: string; spans: TextSpan[] } {
+  let text = ''
+  const spans: TextSpan[] = []
+  let prev: Part | null = null
+  for (const part of [...parts].sort((a, b) => a.left - b.left)) {
+    let t = part.text.replace(/\s+/g, ' ')
+    if (!text) t = t.trimStart()
+    if (!t) continue
+    const gap = prev ? part.left - prev.right : 0
+    if (prev && gap > 0.15 * part.size && !text.endsWith(' ') && !t.startsWith(' ')) text += ' '
+    spans.push({ start: text.length, end: text.length + t.length, left: part.left, right: part.right })
+    text += t
+    prev = part
+  }
+  return { text: text.trimEnd(), spans }
+}
+
+// Rough relative glyph widths of a proportional font, so a position inside a
+// fragment can be estimated (PDF.js gives fragment widths, not letter positions).
+function glyphWeight(ch: string): number {
+  if (ch === ' ') return 0.25
+  if ('iIl.,;:!|\'`'.includes(ch)) return 0.28
+  if ('fjrt()[]{}"-'.includes(ch)) return 0.36
+  if ('mwMW@%'.includes(ch)) return 0.85
+  if (ch >= 'A' && ch <= 'Z') return 0.68
+  return 0.5
+}
+
+/** Estimated x of a character offset within a line (offset = text.length -> line end). */
+export function xAtOffset(line: Line, offset: number): number {
+  for (const span of line.spans) {
+    if (offset < span.start) return span.left // in the gap before this fragment
+    if (offset <= span.end) {
+      const chars = line.text.slice(span.start, span.end)
+      let total = 0
+      let before = 0
+      for (let i = 0; i < chars.length; i++) {
+        const w = glyphWeight(chars[i])
+        if (i < offset - span.start) before += w
+        total += w
+      }
+      return total > 0 ? span.left + ((span.right - span.left) * before) / total : span.left
+    }
+  }
+  return line.right
+}
+
 // --- 0. PDF.js items -> positioned fragments ------------------------------------
 function toFragments(content: TextContent, vp: ViewportLike): Frag[] {
   const frags: Frag[] = []
@@ -119,6 +185,7 @@ function toFragments(content: TextContent, vp: ViewportLike): Frag[] {
     frags.push({
       text: item.str,
       size,
+      parts: [{ text: item.str, left: e, right: e + width, size }],
       left: e,
       right: e + width,
       top: f - size * ascent, // f is the baseline
@@ -174,12 +241,13 @@ function toPieces(row: Row): Frag[] {
     if (last && gap < Math.max(last.size, f.size) * 1.0) {
       const needsSpace = gap > 0.15 * f.size && !last.text.endsWith(' ') && !f.text.startsWith(' ')
       last.text += (needsSpace ? ' ' : '') + f.text
+      last.parts.push(...f.parts)
       last.right = Math.max(last.right, f.right)
       last.top = Math.min(last.top, f.top)
       last.bottom = Math.max(last.bottom, f.bottom)
       last.size = Math.max(last.size, f.size)
     } else {
-      pieces.push({ ...f })
+      pieces.push({ ...f, parts: [...f.parts] })
     }
   }
   return pieces
@@ -242,6 +310,7 @@ export function extractLines(content: TextContent, vp: ViewportLike): PageLines 
       const last = out[out.length - 1]
       if (last && last.col === col) {
         last.text += ' ' + p.text
+        last.parts.push(...p.parts)
         last.right = Math.max(last.right, p.right)
         last.top = Math.min(last.top, p.top)
         last.bottom = Math.max(last.bottom, p.bottom)
@@ -283,8 +352,10 @@ export function extractLines(content: TextContent, vp: ViewportLike): PageLines 
     const colLeft = mostCommon(body.map((l) => l.left)) ?? Math.min(...body.map((l) => l.left))
     const colRight = mostCommon(body.map((l) => l.right)) ?? Math.max(...body.map((l) => l.right))
     for (const l of band) {
+      const { text, spans } = composeText(l.parts)
       lines.push({
-        text: l.text.replace(/\s+/g, ' ').trim(),
+        text,
+        spans,
         size: l.size,
         left: l.left,
         right: l.right,

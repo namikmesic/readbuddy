@@ -33,7 +33,11 @@ function write(key: string, value: unknown): void {
 }
 
 export function loadRulerSettings(): RulerSettings {
-  return { ...DEFAULT_RULER, ...read<RulerSettings>(SETTINGS_KEY) }
+  const saved = { ...DEFAULT_RULER, ...read<RulerSettings>(SETTINGS_KEY) }
+  // Styles that no longer exist (underline, tint) fall back to the default.
+  if (saved.style !== 'spotlight' && saved.style !== 'paper') saved.style = DEFAULT_RULER.style
+  if (saved.step !== 'sentence' && saved.step !== 'line') saved.step = DEFAULT_RULER.step
+  return saved
 }
 
 export function saveRulerSettings(settings: RulerSettings): void {

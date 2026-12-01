@@ -1,44 +1,73 @@
 // The reading ruler: a "piece of paper under the line", but one that knows
-// where the lines actually are.
+// where the lines and sentences actually are.
 //
-// How it's drawn: a transparent layer sits on top of the PDF.js pages inside the
-// scroll container. It scrolls with the pages for free, and `pointer-events: none`
-// lets clicks and text selection pass straight through to the text below.
+// How it's drawn. A transparent layer sits on top of the PDF.js pages inside the
+// scroll container, so it scrolls with the pages for free (pointer-events: none
+// lets clicks and text selection pass through). Inside it:
+//
+//   veil     a frosted sheet (tint + backdrop blur) with a soft-edged window cut
+//            out of it by a CSS mask. The window edges are CSS custom properties
+//            (--y0 --y1 --x0 --x1) registered with @property, so the browser can
+//            animate them smoothly.
+//   patches  two small frosted pieces that cover the parts of the first/last line
+//            that belong to the neighbouring sentences.
+//
+// The veil only covers a band of a few screens around the reading position (a
+// frosted layer the height of a 1000-page book would be needlessly expensive).
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractLines, type Line, type PageLines } from './lines'
+import { extractLines, type PageLines } from './lines'
+import { buildUnits, type StepMode, type Unit } from './units'
 
-export type RulerStyle = 'spotlight' | 'paper' | 'underline' | 'tint'
+export type RulerStyle = 'spotlight' | 'paper'
 
 export interface RulerSettings {
   enabled: boolean
   style: RulerStyle
-  /** How many lines the ruler shows at once. */
+  /** Step through sentences or lines. */
+  step: StepMode
+  /** Line mode: how many lines the window shows at once. */
   lines: 1 | 2 | 3
-  /** 10–90: dimming strength / opacity / thickness, depending on style. */
+  /** 10–90: how strongly the rest of the page is tinted. */
   strength: number
-  /** Color for underline and tint. */
-  color: string
-  /** 'fixed': the line stays at the same height on screen and the page scrolls
-   *  (like a teleprompter). 'edges': only scroll when the line nears the edge. */
+  /** 0–20 px: frosted-glass blur of the rest of the page. */
+  blur: number
+  /** 'fixed': the reading position stays at the same height on screen and the
+   *  page moves under it. 'edges': only scroll when it nears the edge. */
   follow: 'fixed' | 'edges'
-  /** Where the line sits on screen in 'fixed' mode, 15–60 (% from the top). */
+  /** Where the reading position sits on screen in 'fixed' mode (15–60 % from the top). */
   anchor: number
 }
 
 export const DEFAULT_RULER: RulerSettings = {
   enabled: false,
   style: 'spotlight',
+  step: 'sentence',
   lines: 1,
-  strength: 55,
-  color: '#ffd54a',
+  strength: 40,
+  blur: 6,
   follow: 'fixed',
   anchor: 35
 }
 
+/** A saved reading position: a line, and where on it (sentences can start mid-line). */
 export interface RulerPosition {
   page: number // 1-based
   index: number // line index within the page, in reading order
+  x?: number
+}
+
+/** Internal pointer: a unit (sentence or line) on a page. */
+interface Cursor {
+  page: number
+  unit: number
+}
+
+interface Box {
+  left: number
+  top: number
+  right: number
+  bottom: number
 }
 
 /** The parts of PDF.js's PDFViewer the ruler needs. */
@@ -47,24 +76,29 @@ interface ViewerLike {
   getPageView(index: number): { div: HTMLDivElement; viewport: { width: number } } | undefined
 }
 
+/** Shared by the CSS transitions and the scroll animation, so they move as one. */
+const DURATION = 360
+const easeInOutSine = (t: number): number => -(Math.cos(Math.PI * t) - 1) / 2
+
 export class ReadingRuler {
   private doc: PDFDocumentProxy | null = null
   private cache = new Map<number, Promise<PageLines>>()
-  /** Same data as `cache`, for pages whose lines are already computed. */
   private resolved = new Map<number, PageLines>()
-  private pos: RulerPosition | null = null
+  private unitCache = new Map<string, Unit[]>()
+  private cur: Cursor | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private settings: RulerSettings = { ...DEFAULT_RULER }
-  /** True once the user scrolled by themselves (wheel, scrollbar, PageDown...). */
+
   private userScrolled = false
-  /** Scroll events before this time are our own smooth auto-scroll. */
   private autoScrollUntil = 0
+  private scrollAnim = 0
+  private band: { top: number; bottom: number } | null = null
+  private bandCheck = 0
 
   private readonly layer = document.createElement('div')
-  private readonly spot = document.createElement('div')
-  private readonly paper = document.createElement('div')
-  private readonly underline = document.createElement('div')
-  private readonly tint = document.createElement('div')
+  private readonly veil = document.createElement('div')
+  private readonly patchStart = document.createElement('div')
+  private readonly patchEnd = document.createElement('div')
 
   /** Called whenever the ruler moves (for saving the reading position). */
   onMove: (pos: RulerPosition) => void = () => {}
@@ -75,62 +109,77 @@ export class ReadingRuler {
     private readonly viewer: ViewerLike
   ) {
     this.layer.className = 'ruler-layer'
-    this.spot.className = 'ruler-spot'
-    this.paper.className = 'ruler-paper'
-    this.underline.className = 'ruler-underline'
-    this.tint.className = 'ruler-tint'
-    this.layer.append(this.spot, this.paper, this.underline, this.tint)
+    this.veil.className = 'ruler-veil'
+    this.patchStart.className = 'ruler-patch start'
+    this.patchEnd.className = 'ruler-patch end'
+    this.layer.append(this.veil, this.patchStart, this.patchEnd)
     this.layer.hidden = true
+    this.layer.style.setProperty('--dur', `${DURATION}ms`)
     container.append(this.layer)
 
-    // Tell our own auto-scrolling apart from the user scrolling away.
     container.addEventListener('scroll', () => {
+      // Tell our own auto-scrolling apart from the user scrolling away.
       if (performance.now() > this.autoScrollUntil) this.userScrolled = true
+      // Keep the frosted band covering whatever is on screen.
+      if (!this.bandCheck) {
+        this.bandCheck = requestAnimationFrame(() => {
+          this.bandCheck = 0
+          if (!this.bandCoversView()) this.draw(false)
+        })
+      }
     })
+    // The user grabbing the wheel/trackpad cancels our scroll animation.
+    container.addEventListener('wheel', () => this.stopScrollAnimation(), { passive: true })
 
-    // Zoom, window resize, spreads: page sizes change, so redraw.
-    const ro = new ResizeObserver(() => this.render())
+    // Zoom, window resize, spreads: page sizes change, so redraw (without gliding).
+    const ro = new ResizeObserver(() => this.draw(false))
     ro.observe(viewerEl)
     ro.observe(container)
   }
 
-  // --- Public API ---------------------------------------------------------------
+  // --- Public API ------------------------------------------------------------------
 
   setDocument(doc: PDFDocumentProxy | null): void {
     this.doc = doc
     this.cache.clear()
     this.resolved.clear()
-    this.pos = null
-    this.render()
+    this.unitCache.clear()
+    this.cur = null
+    this.band = null
+    this.draw(false)
   }
 
   get enabled(): boolean {
     return this.settings.enabled
   }
 
+  /** The reading position, in a form that survives switching sentence/line mode. */
   get position(): RulerPosition | null {
-    return this.pos
+    const row = this.cur && this.unitsSync(this.cur.page)?.[this.cur.unit]?.rows[0]
+    return this.cur && row ? { page: this.cur.page, index: row.line, x: Math.round(row.x0) } : null
   }
 
   applySettings(settings: RulerSettings): void {
     const prev = this.settings
+    const saved = this.position
     this.settings = { ...settings }
-    this.render()
-    // Position or scrolling mode changed: move the current line there right away,
-    // so the slider gives live feedback instead of waiting for the next keypress.
-    if (settings.anchor !== prev.anchor || settings.follow !== prev.follow) {
-      const pl = this.pos && this.resolved.get(this.pos.page)
-      if (settings.enabled && this.pos && pl) this.scrollIntoView(pl, this.pos, true)
+    // Switched sentence <-> line: keep the same spot in the text.
+    if (saved && prev.step !== settings.step) {
+      const units = this.unitsSync(saved.page)
+      if (units) this.cur = { page: saved.page, unit: this.findUnit(units, saved.index, saved.x) }
+    }
+    this.draw(true)
+    // Position or scrolling mode changed: move the reading spot there right away.
+    if (settings.anchor !== prev.anchor || settings.follow !== prev.follow || settings.step !== prev.step) {
+      if (settings.enabled && this.cur) this.scrollIntoView(this.cur, settings.anchor !== prev.anchor)
     }
   }
 
-  /** Text of the line(s) under the ruler. Handy later for "ask AI about this". */
-  async currentText(): Promise<string> {
-    if (!this.pos) return ''
-    const { lines } = await this.linesOf(this.pos.page)
-    return lines
-      .slice(this.pos.index, this.pos.index + this.settings.lines)
-      .map((l) => l.text)
+  /** Text under the ruler. Handy later for "ask AI about this". */
+  currentText(): string {
+    if (!this.cur) return ''
+    return this.group(this.cur)
+      .map((u) => u.text)
       .join(' ')
   }
 
@@ -147,75 +196,66 @@ export class ReadingRuler {
     return this.enqueue(() => this.step(-1, true))
   }
 
-  /** Put the ruler on the first line near the top of what's on screen. */
+  /** Put the ruler on the first unit near the top of what's on screen. */
   placeAtView(): Promise<void> {
     return this.enqueue(async () => {
-      const target = await this.firstVisibleLine()
-      if (target) await this.moveTo(target, false)
+      const target = await this.firstVisibleUnit()
+      if (target) this.moveTo(target, false)
     })
   }
 
   /** Jump to a saved position. */
   goTo(pos: RulerPosition, scroll = true): Promise<void> {
     return this.enqueue(async () => {
-      const { lines } = await this.linesOf(pos.page)
-      if (!lines.length) return
-      await this.moveTo({ page: pos.page, index: Math.min(pos.index, lines.length - 1) }, scroll)
+      const units = await this.unitsOf(pos.page)
+      if (!units.length) return
+      this.moveTo({ page: pos.page, unit: this.findUnit(units, pos.index, pos.x) }, scroll)
     })
   }
 
-  /** Move the ruler to the line under a mouse click. */
+  /** Move the ruler to the sentence/line under a mouse click. */
   placeAtPoint(clientX: number, clientY: number, pageNumber: number): Promise<void> {
     return this.enqueue(async () => {
       const view = this.viewer.getPageView(pageNumber - 1)
       if (!view) return
       const pl = await this.linesOf(pageNumber)
+      const units = await this.unitsOf(pageNumber)
       const k = view.viewport.width / pl.width
       const box = view.div.getBoundingClientRect()
       const x = (clientX - box.left - view.div.clientLeft) / k
       const y = (clientY - box.top - view.div.clientTop) / k
 
-      let best = -1
-      let bestScore = Infinity
+      // Closest line to the click...
+      let line = -1
+      let best = Infinity
       pl.lines.forEach((l, i) => {
         const dy = y < l.top ? l.top - y : y > l.bottom ? y - l.bottom : 0
         const dx = x < l.colLeft ? l.colLeft - x : x > l.colRight ? x - l.colRight : 0
         const score = dy * 2 + dx
-        if (dy < l.size * 1.5 && score < bestScore) {
-          best = i
-          bestScore = score
+        if (dy < l.size * 1.5 && score < best) {
+          line = i
+          best = score
         }
       })
-      if (best >= 0) await this.moveTo({ page: pageNumber, index: best }, false)
+      // ...then the unit covering that spot on the line.
+      if (line >= 0) this.moveTo({ page: pageNumber, unit: this.findUnit(units, line, x) }, false)
     })
   }
 
-  /** Call after zoom or page-layout changes: once the pages have been re-laid
-   *  out, bring the ruler's line back to its usual spot on screen. */
+  /** Call after zoom or page-layout changes: bring the reading spot back into place. */
   afterLayoutChange(): void {
     const following = !this.userScrolled
     this.autoScrollUntil = performance.now() + 400 // PDF.js's own re-scroll isn't the user
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
-        this.render()
-        const pl = this.pos && this.resolved.get(this.pos.page)
-        if (following && this.settings.enabled && this.pos && pl) this.scrollIntoView(pl, this.pos, true)
+        this.draw(false)
+        if (following && this.settings.enabled && this.cur) this.scrollIntoView(this.cur, true)
       })
     )
   }
 
-  /** Redraw at the current position (after zoom, resize, settings change...). */
-  render(): void {
-    const show = this.settings.enabled && this.doc && this.pos
-    this.layer.hidden = !show
-    if (!show || !this.pos) return
-    const pl = this.resolved.get(this.pos.page)
-    if (pl) this.draw(pl, this.pos)
-  }
+  // --- Units -------------------------------------------------------------------------
 
-  // --- Navigation internals --------------------------------------------------------
-
-  /** Serialize moves, so fast key repeats are applied in order. */
   private enqueue(op: () => Promise<void>): Promise<void> {
     const run = this.queue.then(op, op)
     this.queue = run.catch(() => {})
@@ -229,8 +269,7 @@ export class ReadingRuler {
       if (!doc) return Promise.resolve({ width: 1, height: 1, lines: [] })
       p = doc.getPage(page).then(async (pdfPage) => {
         const viewport = pdfPage.getViewport({ scale: 1 })
-        const content = await pdfPage.getTextContent()
-        const pl = extractLines(content, viewport)
+        const pl = extractLines(await pdfPage.getTextContent(), viewport)
         if (this.doc === doc) this.resolved.set(page, pl)
         return pl
       })
@@ -239,178 +278,319 @@ export class ReadingRuler {
     return p
   }
 
+  private async unitsOf(page: number): Promise<Unit[]> {
+    await this.linesOf(page)
+    return this.unitsSync(page) ?? []
+  }
+
+  /** Units for a page whose lines are already loaded (else undefined). */
+  private unitsSync(page: number): Unit[] | undefined {
+    const pl = this.resolved.get(page)
+    if (!pl) return undefined
+    const key = `${page}:${this.settings.step}`
+    let units = this.unitCache.get(key)
+    if (!units) {
+      units = buildUnits(pl, this.settings.step)
+      this.unitCache.set(key, units)
+    }
+    return units
+  }
+
+  /** The unit that contains line `line` at horizontal position `x`. */
+  private findUnit(units: Unit[], line: number, x?: number): number {
+    let fallback = -1
+    for (let i = 0; i < units.length; i++) {
+      for (const r of units[i].rows) {
+        if (r.line !== line) continue
+        if (fallback < 0) fallback = i
+        if (x === undefined || (x >= r.x0 - 1 && x <= r.x1 + 1)) return i
+      }
+    }
+    if (fallback >= 0) return fallback
+    // Line not in any unit (shouldn't happen): nearest unit after it.
+    const after = units.findIndex((u) => u.rows[0].line >= line)
+    return after >= 0 ? after : Math.max(0, units.length - 1)
+  }
+
+  /** The units shown together: one sentence, or N lines of the same block. */
+  private group(cur: Cursor): Unit[] {
+    const units = this.unitsSync(cur.page)
+    const pl = this.resolved.get(cur.page)
+    const first = units?.[cur.unit]
+    if (!units || !pl || !first) return []
+    const out = [first]
+    if (this.settings.step === 'line') {
+      const block = pl.lines[first.rows[0].line].block
+      for (let i = 1; i < this.settings.lines; i++) {
+        const u = units[cur.unit + i]
+        if (!u || pl.lines[u.rows[0].line].block !== block) break
+        out.push(u)
+      }
+    }
+    return out
+  }
+
   private async step(dir: 1 | -1, paragraph: boolean): Promise<void> {
     if (!this.doc) return
     // Scrolled away from the ruler yourself? Start again from what's on screen.
-    if (!this.pos || (this.userScrolled && !this.isOnScreen(this.pos))) {
-      const target = await this.firstVisibleLine()
-      if (target) await this.moveTo(target, true)
+    if (!this.cur || (this.userScrolled && !this.isOnScreen(this.cur))) {
+      const target = await this.firstVisibleUnit()
+      if (target) this.moveTo(target, true)
       return
     }
 
-    let { page, index } = this.pos
-    let lines = (await this.linesOf(page)).lines
-    // A window of N lines advances by N lines, like turning the paper.
-    let remaining = paragraph ? Infinity : this.settings.lines
+    let { page, unit } = this.cur
+    let units = await this.unitsOf(page)
+    // A window of N lines advances by N lines, like moving the paper down.
+    let remaining = paragraph ? Infinity : this.settings.step === 'line' ? this.settings.lines : 1
 
-    for (let guard = 0; guard < 5000; guard++) {
-      index += dir
-      while (index < 0 || index >= lines.length) {
+    for (let guard = 0; guard < 10000; guard++) {
+      unit += dir
+      while (unit < 0 || unit >= units.length) {
         page += dir
         if (page < 1 || page > this.doc.numPages) return // start/end of the book
-        lines = (await this.linesOf(page)).lines
-        index = dir > 0 ? 0 : lines.length - 1
+        units = await this.unitsOf(page)
+        unit = dir > 0 ? 0 : units.length - 1
       }
       if (paragraph) {
         // Forward: the next paragraph start. Backward: the start of the current
         // paragraph, or of the previous one if we're already at a start.
-        if (lines[index].paraStart) break
+        if (units[unit].paraStart) break
       } else if (--remaining <= 0) {
         break
       }
     }
-    await this.moveTo({ page, index }, true)
+    this.moveTo({ page, unit }, true)
   }
 
-  private async firstVisibleLine(): Promise<RulerPosition | null> {
+  private async firstVisibleUnit(): Promise<Cursor | null> {
     if (!this.doc) return null
     const viewTop = this.container.scrollTop + this.container.clientHeight * 0.08
     const start = this.viewer.currentPageNumber
     for (let page = start; page <= Math.min(start + 2, this.doc.numPages); page++) {
-      const pl = await this.linesOf(page)
-      for (let i = 0; i < pl.lines.length; i++) {
-        const r = this.screenRect(pl, page, pl.lines[i])
-        if (r && r.top >= viewTop) return { page, index: i }
+      const units = await this.unitsOf(page)
+      for (let i = 0; i < units.length; i++) {
+        const g = this.geometry({ page, unit: i })
+        if (g && g.hole.top >= viewTop) return { page, unit: i }
       }
     }
     return null
   }
 
-  private async moveTo(pos: RulerPosition, scroll: boolean): Promise<void> {
-    this.pos = pos
+  private moveTo(cur: Cursor, scroll: boolean): void {
+    this.cur = cur
     this.userScrolled = false
-    const pl = await this.linesOf(pos.page)
-    this.draw(pl, pos)
-    if (scroll) this.scrollIntoView(pl, pos)
-    this.onMove(pos)
+    this.draw(true)
+    if (scroll) this.scrollIntoView(cur, false)
+    const pos = this.position
+    if (pos) this.onMove(pos)
     // Warm up the neighbours so crossing a page boundary is instant.
-    if (this.doc && pos.page < this.doc.numPages) this.linesOf(pos.page + 1)
-    if (pos.page > 1) this.linesOf(pos.page - 1)
+    if (this.doc && cur.page < this.doc.numPages) this.linesOf(cur.page + 1)
+    if (cur.page > 1) this.linesOf(cur.page - 1)
   }
 
-  // --- Geometry & drawing -----------------------------------------------------------
+  // --- Geometry ------------------------------------------------------------------------
 
-  /** A line's rectangle in the scroll container's content coordinates. */
-  private screenRect(pl: PageLines, page: number, l: Line, from = l.left, to = l.right) {
-    const view = this.viewer.getPageView(page - 1)
-    if (!view) return null
-    const k = view.viewport.width / pl.width // PDF.js zoom (in CSS px per unit)
+  /** Where things go, in the scroll container's content coordinates. */
+  private geometry(cur: Cursor) {
+    const pl = this.resolved.get(cur.page)
+    const view = this.viewer.getPageView(cur.page - 1)
+    const units = this.group(cur)
+    if (!pl || !view || !units.length) return null
+
+    const k = view.viewport.width / pl.width // PDF.js zoom, CSS px per unit
     const box = view.div.getBoundingClientRect()
     const cBox = this.container.getBoundingClientRect()
-    const x0 = box.left - cBox.left + this.container.scrollLeft + view.div.clientLeft
-    const y0 = box.top - cBox.top + this.container.scrollTop + view.div.clientTop
-    return { left: x0 + from * k, right: x0 + to * k, top: y0 + l.top * k, bottom: y0 + l.bottom * k, k }
+    const ox = box.left - cBox.left + this.container.scrollLeft + view.div.clientLeft
+    const oy = box.top - cBox.top + this.container.scrollTop + view.div.clientTop
+    const X = (x: number): number => ox + x * k
+    const Y = (y: number): number => oy + y * k
+
+    const rows = units.flatMap((u) => u.rows)
+    const lines = rows.map((r) => pl.lines[r.line])
+    const size = Math.max(...lines.map((l) => l.size)) * k
+    const padX = size * 0.6
+    const padY = size * 0.25
+
+    const hole: Box = {
+      left: X(Math.min(...lines.map((l) => Math.min(l.colLeft, l.left)))) - padX,
+      right: X(Math.max(...lines.map((l) => Math.max(l.colRight, l.right)))) + padX,
+      top: Y(Math.min(...lines.map((l) => l.top))) - padY,
+      bottom: Y(Math.max(...lines.map((l) => l.bottom))) + padY
+    }
+
+    // Patches: the parts of the first/last line outside the sentence.
+    const first = rows[0]
+    const last = rows[rows.length - 1]
+    const firstLine = lines[0]
+    const lastLine = lines[lines.length - 1]
+    const gapBelowFirst = lines.length > 1 ? (Y(lines[1].top) - Y(firstLine.bottom)) / 2 : padY
+    const gapAboveLast = lines.length > 1 ? (Y(lastLine.top) - Y(lines[lines.length - 2].bottom)) / 2 : padY
+    const start: Box | null =
+      first.x0 > firstLine.left + 1
+        ? { left: hole.left, right: X(first.x0) - size * 0.1, top: hole.top, bottom: Y(firstLine.bottom) + gapBelowFirst }
+        : null
+    const end: Box | null =
+      last.x1 < lastLine.right - 1
+        ? { left: X(last.x1) + size * 0.15, right: hole.right, top: Y(lastLine.top) - gapAboveLast, bottom: hole.bottom }
+        : null
+
+    return { hole, start, end, size }
   }
 
-  /** The window: current line plus the next N-1 lines of the same column. */
-  private windowRect(pl: PageLines, pos: RulerPosition) {
-    const first = pl.lines[pos.index]
-    if (!first) return null
-    let bottomLine = first
-    for (let i = 1; i < this.settings.lines; i++) {
-      const l = pl.lines[pos.index + i]
-      if (!l || l.block !== first.block || l.top < bottomLine.top) break
-      bottomLine = l
-    }
-    const left = Math.min(first.colLeft, first.left)
-    const right = Math.max(first.colRight, first.right)
-    const top = this.screenRect(pl, pos.page, first, left, right)
-    const bottom = this.screenRect(pl, pos.page, bottomLine)
-    if (!top || !bottom) return null
-    const pad = first.size * top.k
-    return {
-      left: top.left - pad * 0.6,
-      right: top.right + pad * 0.6,
-      top: top.top - pad * 0.2,
-      bottom: bottom.bottom + pad * 0.2,
-      lineBottom: bottom.bottom,
-      size: pad
-    }
-  }
-
-  private draw(pl: PageLines, pos: RulerPosition): void {
-    const { style, strength, color } = this.settings
-    const show = this.settings.enabled && this.doc
-    this.layer.hidden = !show
-    if (!show) return
-    const w = this.windowRect(pl, pos)
-    if (!w) return
-
-    // Layer covers exactly the scrollable content, so shadows don't extend scrolling.
-    this.layer.style.width = `${Math.max(this.viewerEl.scrollWidth, this.container.clientWidth)}px`
-    this.layer.style.height = `${this.viewerEl.offsetTop + this.viewerEl.offsetHeight}px`
-
-    const s = strength / 100
-    const place = (el: HTMLElement, left: number, top: number, width: number, height: number): void => {
-      el.style.transform = `translate(${left}px, ${top}px)`
-      el.style.width = `${Math.max(0, width)}px`
-      el.style.height = `${Math.max(0, height)}px`
-    }
-
-    this.spot.hidden = style !== 'spotlight'
-    this.paper.hidden = style !== 'paper'
-    this.underline.hidden = style !== 'underline'
-    this.tint.hidden = style !== 'tint'
-
-    if (style === 'spotlight') {
-      place(this.spot, w.left, w.top, w.right - w.left, w.bottom - w.top)
-      this.spot.style.setProperty('--dim', String(0.1 + s * 0.8))
-    } else if (style === 'paper') {
-      const top = w.bottom + w.size * 0.1
-      place(this.paper, 0, top, this.layer.offsetWidth, this.layer.offsetHeight - top)
-      this.paper.style.opacity = String(0.55 + s * 0.45)
-    } else if (style === 'underline') {
-      const thickness = Math.max(2, Math.round(1 + s * 5))
-      place(this.underline, w.left, w.lineBottom + w.size * 0.12, w.right - w.left, thickness)
-      this.underline.style.background = color
-    } else {
-      place(this.tint, w.left, w.top, w.right - w.left, w.bottom - w.top)
-      this.tint.style.background = color
-      this.tint.style.opacity = String(0.15 + s * 0.5)
-    }
-  }
-
-  private isOnScreen(pos: RulerPosition): boolean {
-    const pl = this.resolved.get(pos.page)
-    const w = pl && this.windowRect(pl, pos)
-    if (!w) return false
+  private isOnScreen(cur: Cursor): boolean {
+    const g = this.geometry(cur)
+    if (!g) return false
     const c = this.container
-    return w.bottom > c.scrollTop && w.top < c.scrollTop + c.clientHeight
+    return g.hole.bottom > c.scrollTop && g.hole.top < c.scrollTop + c.clientHeight
   }
 
-  private scrollIntoView(pl: PageLines, pos: RulerPosition, instant = false): void {
-    const w = this.windowRect(pl, pos)
-    if (!w) return
+  private bandCoversView(): boolean {
+    if (!this.band || this.layer.hidden) return true
+    const c = this.container
+    return this.band.top <= c.scrollTop && this.band.bottom >= c.scrollTop + c.clientHeight
+  }
+
+  // --- Drawing ---------------------------------------------------------------------------
+
+  /** Redraw at the current position. `animate`: glide there (else jump). */
+  private draw(animate: boolean): void {
+    const { style, strength, blur } = this.settings
+    const g = this.settings.enabled && this.doc && this.cur ? this.geometry(this.cur) : null
+    this.layer.hidden = !g
+    if (!g) return
+
+    // The layer covers exactly the scrollable content, so it never adds extra scrolling.
+    const layerW = Math.max(this.viewerEl.scrollWidth, this.container.clientWidth)
+    const layerH = this.viewerEl.offsetTop + this.viewerEl.offsetHeight
+    this.layer.style.width = `${layerW}px`
+    this.layer.style.height = `${layerH}px`
+
+    // Look: tint strength + frosted blur, shared by veil and patches via CSS variables.
+    const s = strength / 100
+    const tint =
+      style === 'paper' ? `rgba(var(--paper-rgb), ${0.45 + s * 0.55})` : `rgba(14, 14, 18, ${0.04 + s * 0.76})`
+    this.layer.style.setProperty('--glass-bg', tint)
+    this.layer.style.setProperty('--glass-filter', blur > 0 ? `blur(${blur}px) saturate(1.35)` : 'none')
+    // Soft edges. Vertically the fade stays inside the window's own padding, so the
+    // neighbouring lines are fully covered; sideways there's only margin, so it can be wider.
+    this.layer.style.setProperty('--fy', `${Math.max(2, g.size * 0.22)}px`)
+    this.layer.style.setProperty('--fx', `${Math.max(4, g.size * 0.55)}px`)
+    this.layer.style.setProperty('--fp', `${Math.max(3, g.size * 0.3)}px`)
+    this.veil.classList.toggle('paper', style === 'paper')
+    this.veil.classList.toggle('spotlight', style === 'spotlight')
+
+    // The veil spans a band of a few screens around the reading spot and the view.
+    // When it has to move, it first jumps without animation, keeping the window
+    // visually in place, then the window glides to its new spot.
+    const c = this.container
+    const viewTop = c.scrollTop
+    const viewBottom = viewTop + c.clientHeight
+    const margin = c.clientHeight * 0.5
+    const needsNewBand =
+      !this.band ||
+      g.hole.top < this.band.top + margin ||
+      g.hole.bottom > this.band.bottom - margin ||
+      viewTop < this.band.top ||
+      viewBottom > this.band.bottom
+    if (needsNewBand) {
+      const old = this.band
+      const top = Math.max(0, Math.min(g.hole.top, viewTop) - c.clientHeight * 1.5)
+      const bottom = Math.min(layerH, Math.max(g.hole.bottom, viewBottom) + c.clientHeight * 1.5)
+      this.band = { top, bottom }
+      this.instantly(this.veil, () => {
+        this.veil.style.transform = `translateY(${top}px)`
+        this.veil.style.width = `${layerW}px`
+        this.veil.style.height = `${bottom - top}px`
+        if (old) {
+          // Re-express the current window relative to the new band (no visual change).
+          const shift = top - old.top
+          for (const v of ['--y0', '--y1']) {
+            const value = parseFloat(this.veil.style.getPropertyValue(v)) || 0
+            this.veil.style.setProperty(v, `${value - shift}px`)
+          }
+        }
+      })
+    }
+
+    const band = this.band!
+    const setWindow = (): void => {
+      this.veil.style.setProperty('--y0', `${g.hole.top - band.top}px`)
+      this.veil.style.setProperty('--y1', `${g.hole.bottom - band.top}px`)
+      this.veil.style.setProperty('--x0', `${g.hole.left}px`)
+      this.veil.style.setProperty('--x1', `${g.hole.right}px`)
+      this.placePatch(this.patchStart, style === 'spotlight' ? g.start : null)
+      this.placePatch(this.patchEnd, g.end)
+    }
+    if (animate) setWindow()
+    else this.instantly(this.layer, setWindow)
+  }
+
+  private placePatch(el: HTMLElement, box: Box | null): void {
+    el.style.opacity = box ? '1' : '0'
+    if (!box) return
+    el.style.transform = `translate(${box.left}px, ${box.top}px)`
+    el.style.width = `${Math.max(0, box.right - box.left)}px`
+    el.style.height = `${Math.max(0, box.bottom - box.top)}px`
+  }
+
+  /** Apply style changes with transitions switched off (for jumps, zoom, resize). */
+  private instantly(el: HTMLElement, apply: () => void): void {
+    el.classList.add('ruler-instant')
+    apply()
+    void el.offsetWidth // force the browser to apply the styles now
+    el.classList.remove('ruler-instant')
+  }
+
+  // --- Scrolling -------------------------------------------------------------------------
+
+  private scrollIntoView(cur: Cursor, instant: boolean): void {
+    const g = this.geometry(cur)
+    if (!g) return
     const c = this.container
     const h = c.clientHeight
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const behavior: ScrollBehavior = reduceMotion || instant ? 'auto' : 'smooth'
+    const { hole } = g
 
     let top: number | undefined
-    const anchorTop = w.top - h * (this.settings.anchor / 100)
-    if (this.settings.follow === 'fixed') {
-      top = anchorTop
-    } else if (w.top < c.scrollTop + h * 0.12 || w.bottom > c.scrollTop + h * 0.85) {
-      top = anchorTop
-    }
+    const anchorTop = hole.top - h * (this.settings.anchor / 100)
+    if (this.settings.follow === 'fixed') top = anchorTop
+    else if (hole.top < c.scrollTop + h * 0.12 || hole.bottom > c.scrollTop + h * 0.85) top = anchorTop
 
     let left: number | undefined
-    if (w.left < c.scrollLeft || w.right > c.scrollLeft + c.clientWidth) {
-      left = Math.max(0, w.left - 24)
+    if (hole.left < c.scrollLeft || hole.right > c.scrollLeft + c.clientWidth) left = Math.max(0, hole.left)
+    if (top === undefined && left === undefined) return
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    this.animateScroll(top, left, instant || reduceMotion)
+  }
+
+  /** Scroll with the same duration and easing as the window's CSS transition,
+   *  so in "line stays put" mode the window holds still while the text flows. */
+  private animateScroll(top: number | undefined, left: number | undefined, instant: boolean): void {
+    const c = this.container
+    this.stopScrollAnimation()
+    const maxTop = c.scrollHeight - c.clientHeight
+    const toTop = top === undefined ? c.scrollTop : Math.max(0, Math.min(maxTop, top))
+    const toLeft = left === undefined ? c.scrollLeft : left
+    this.autoScrollUntil = performance.now() + (instant ? 100 : DURATION + 150)
+    if (instant) {
+      c.scrollTo(toLeft, toTop)
+      return
     }
-    if (top !== undefined || left !== undefined) {
-      this.autoScrollUntil = performance.now() + (behavior === 'smooth' ? 900 : 100)
-      c.scrollTo({ top, left, behavior })
+    const fromTop = c.scrollTop
+    const fromLeft = c.scrollLeft
+    const t0 = performance.now()
+    const frame = (now: number): void => {
+      const t = Math.min(1, (now - t0) / DURATION)
+      const e = easeInOutSine(t)
+      c.scrollTo(fromLeft + (toLeft - fromLeft) * e, fromTop + (toTop - fromTop) * e)
+      this.scrollAnim = t < 1 ? requestAnimationFrame(frame) : 0
     }
+    this.scrollAnim = requestAnimationFrame(frame)
+  }
+
+  private stopScrollAnimation(): void {
+    if (this.scrollAnim) cancelAnimationFrame(this.scrollAnim)
+    this.scrollAnim = 0
   }
 }
