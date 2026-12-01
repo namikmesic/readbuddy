@@ -37,8 +37,9 @@ export interface RulerSettings {
   /** 'fixed': the reading position stays at the same height on screen and the
    *  page moves under it. 'edges': only scroll when it nears the edge. */
   follow: 'fixed' | 'edges'
-  /** Where the reading position sits on screen in 'fixed' mode (15–60 % from the top). */
-  anchor: number
+  /** Where the middle of the reading window sits on screen, % from the top
+   *  (30–70; 50 = centered). Named `focusAt` so older saved values don't apply. */
+  focusAt: number
 }
 
 export const DEFAULT_RULER: RulerSettings = {
@@ -51,7 +52,7 @@ export const DEFAULT_RULER: RulerSettings = {
   strength: 30,
   blur: 7,
   follow: 'fixed',
-  anchor: 35
+  focusAt: 50
 }
 
 /** A saved reading position: a line, and where on it (sentences can start mid-line). */
@@ -104,6 +105,9 @@ export class ReadingRuler {
 
   /** Called whenever the ruler moves (for saving the reading position). */
   onMove: (pos: RulerPosition) => void = () => {}
+  /** Where the reading window is relative to the view ('none' = ruler off). */
+  onVisibility: (where: 'visible' | 'above' | 'below' | 'none') => void = () => {}
+  private lastVisibility = ''
 
   constructor(
     private readonly container: HTMLDivElement,
@@ -125,6 +129,7 @@ export class ReadingRuler {
         this.bandCheck = requestAnimationFrame(() => {
           this.bandCheck = 0
           if (!this.bandCoversView()) this.draw(false)
+          this.reportVisibility()
         })
       }
     })
@@ -170,8 +175,8 @@ export class ReadingRuler {
     }
     this.draw(true)
     // Position or scrolling mode changed: move the reading spot there right away.
-    if (settings.anchor !== prev.anchor || settings.follow !== prev.follow || settings.step !== prev.step) {
-      if (settings.enabled && this.cur) this.scrollIntoView(this.cur, settings.anchor !== prev.anchor)
+    if (settings.focusAt !== prev.focusAt || settings.follow !== prev.follow || settings.step !== prev.step) {
+      if (settings.enabled && this.cur) this.scrollIntoView(this.cur, settings.focusAt !== prev.focusAt)
     }
   }
 
@@ -204,12 +209,13 @@ export class ReadingRuler {
     })
   }
 
-  /** Jump to a saved position. */
-  goTo(pos: RulerPosition, scroll = true): Promise<void> {
+  /** Jump straight to a saved position (no gliding: this is "open the book here"). */
+  goTo(pos: RulerPosition): Promise<void> {
     return this.enqueue(async () => {
       const units = await this.unitsOf(pos.page)
       if (!units.length) return
-      this.moveTo({ page: pos.page, unit: this.findUnit(units, pos.index, pos.x) }, scroll)
+      this.moveTo({ page: pos.page, unit: this.findUnit(units, pos.index, pos.x) }, false)
+      if (this.cur) this.scrollIntoView(this.cur, true)
     })
   }
 
@@ -240,6 +246,29 @@ export class ReadingRuler {
       // ...then the unit covering that spot on the line.
       if (line >= 0) this.moveTo({ page: pageNumber, unit: this.findUnit(units, line, x) }, false)
     })
+  }
+
+  /** Scroll back to the reading window (e.g. after scrolling away). */
+  returnToPosition(): void {
+    if (!this.cur) return
+    this.userScrolled = false
+    this.scrollIntoView(this.cur, false)
+  }
+
+  /** Tell the UI whether the reading window is on screen. Not during our own
+   *  scroll animation, so the "back" button doesn't flash while gliding. */
+  private reportVisibility(): void {
+    let where: 'visible' | 'above' | 'below' | 'none' = 'none'
+    const g = this.settings.enabled && this.cur ? this.geometry(this.cur) : null
+    if (g) {
+      if (performance.now() < this.autoScrollUntil) return
+      const c = this.container
+      where = g.hole.bottom < c.scrollTop ? 'above' : g.hole.top > c.scrollTop + c.clientHeight ? 'below' : 'visible'
+    }
+    if (where !== this.lastVisibility) {
+      this.lastVisibility = where
+      this.onVisibility(where)
+    }
   }
 
   /** Call after zoom or page-layout changes: bring the reading spot back into place. */
@@ -418,14 +447,19 @@ export class ReadingRuler {
     const padX = size * 0.6
     const padY = size * 0.25
 
-    const hole: Box = {
+    const top = Y(Math.min(...lines.map((l) => l.top))) - padY
+    const bottom = Y(Math.max(...lines.map((l) => l.bottom))) + padY
+    // The window spans the paper edge to edge, like a sheet laid across the page.
+    const hole: Box = { left: X(0), right: X(pl.width), top, bottom }
+    // The text itself, for deciding whether to scroll sideways when zoomed in.
+    const text: Box = {
       left: X(Math.min(...lines.map((l) => Math.min(l.colLeft, l.left)))) - padX,
       right: X(Math.max(...lines.map((l) => Math.max(l.colRight, l.right)))) + padX,
-      top: Y(Math.min(...lines.map((l) => l.top))) - padY,
-      bottom: Y(Math.max(...lines.map((l) => l.bottom))) + padY
+      top,
+      bottom
     }
 
-    return { hole, size }
+    return { hole, text, size }
   }
 
   private isOnScreen(cur: Cursor): boolean {
@@ -448,7 +482,10 @@ export class ReadingRuler {
     const { style, strength, blur } = this.settings
     const g = this.settings.enabled && this.doc && this.cur ? this.geometry(this.cur) : null
     this.layer.hidden = !g
-    if (!g) return
+    if (!g) {
+      this.reportVisibility()
+      return
+    }
 
     // The layer covers exactly the scrollable content, so it never adds extra scrolling.
     const layerW = Math.max(this.viewerEl.scrollWidth, this.container.clientWidth)
@@ -528,15 +565,16 @@ export class ReadingRuler {
     if (!g) return
     const c = this.container
     const h = c.clientHeight
-    const { hole } = g
+    const { hole, text } = g
 
+    // Put the middle of the window at the chosen height (50% = screen center).
     let top: number | undefined
-    const anchorTop = hole.top - h * (this.settings.anchor / 100)
-    if (this.settings.follow === 'fixed') top = anchorTop
-    else if (hole.top < c.scrollTop + h * 0.12 || hole.bottom > c.scrollTop + h * 0.85) top = anchorTop
+    const focusTop = (hole.top + hole.bottom) / 2 - h * (this.settings.focusAt / 100)
+    if (this.settings.follow === 'fixed') top = focusTop
+    else if (hole.top < c.scrollTop + h * 0.12 || hole.bottom > c.scrollTop + h * 0.85) top = focusTop
 
     let left: number | undefined
-    if (hole.left < c.scrollLeft || hole.right > c.scrollLeft + c.clientWidth) left = Math.max(0, hole.left)
+    if (text.left < c.scrollLeft || text.right > c.scrollLeft + c.clientWidth) left = Math.max(0, text.left)
     if (top === undefined && left === undefined) return
 
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -554,6 +592,7 @@ export class ReadingRuler {
     this.autoScrollUntil = performance.now() + (instant ? 100 : DURATION + 150)
     if (instant) {
       c.scrollTo(toLeft, toTop)
+      setTimeout(() => this.reportVisibility(), 120)
       return
     }
     const fromTop = c.scrollTop
@@ -564,6 +603,7 @@ export class ReadingRuler {
       const e = easeInOutSine(t)
       c.scrollTo(fromLeft + (toLeft - fromLeft) * e, fromTop + (toTop - fromTop) * e)
       this.scrollAnim = t < 1 ? requestAnimationFrame(frame) : 0
+      if (t >= 1) setTimeout(() => this.reportVisibility(), 160)
     }
     this.scrollAnim = requestAnimationFrame(frame)
   }

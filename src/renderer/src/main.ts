@@ -102,7 +102,7 @@ async function openBook(book: OpenedBook): Promise<void> {
 
 // --- Remember where we were, per book --------------------------------------------
 function rememberPosition(): void {
-  if (!currentDoc || !fingerprint) return
+  if (!currentDoc || !fingerprint || restoring) return
   saveBookState(fingerprint, {
     page: viewer.currentPageNumber,
     scale: zoomMode === 'custom' ? String(viewer.currentScale) : zoomMode,
@@ -112,14 +112,35 @@ function rememberPosition(): void {
 }
 ruler.onMove = rememberPosition
 
+// Safety net: when the reading window is off-screen, offer a way back to it.
+const backButton = $<HTMLButtonElement>('back-to-ruler')
+ruler.onVisibility = (where) => {
+  backButton.hidden = where === 'visible' || where === 'none'
+  backButton.textContent = where === 'above' ? '↑ Back to reading position' : '↓ Back to reading position'
+}
+backButton.addEventListener('click', () => ruler.returnToPosition())
+
+// Restoring happens in two steps. At 'pagesinit' PDF.js has laid out every page
+// at the FIRST page's size (it reads the others in the background), so we only set
+// layout and zoom. At 'pagesloaded' all real page sizes are known and positions
+// are final: only then do we jump to the saved page and reading position.
+// (Before, books with a small cover restored to a spot that then moved far away.)
+let restoring = false
 eventBus.on('pagesinit', () => {
   const saved = restoreOnInit
-  restoreOnInit = null
   viewer.spreadMode = saved?.spread ?? 0
   spreadSelect.value = String(viewer.spreadMode)
   applyZoom(saved?.scale ?? 'page-width')
-  if (saved?.page) viewer.currentPageNumber = saved.page
+  restoring = true
+})
 
+eventBus.on('pagesloaded', () => {
+  if (!restoring) return
+  restoring = false
+  const saved = restoreOnInit
+  restoreOnInit = null
+  if (zoomMode !== 'custom') applyZoom(zoomMode) // page sizes are final now
+  if (saved?.page) viewer.currentPageNumber = saved.page
   if (settings.enabled) {
     if (saved?.ruler) ruler.goTo(saved.ruler)
     else ruler.placeAtView()
@@ -210,6 +231,8 @@ function updateSettings(patch: Partial<RulerSettings>): void {
 
 function syncRulerUi(): void {
   rulerToggle.setAttribute('aria-pressed', String(settings.enabled))
+  // Extra space after the last page, so the final lines can still reach the middle.
+  document.body.classList.toggle('ruler-on', settings.enabled)
   const select = (groupId: string, value: string): void => {
     for (const b of $(groupId).querySelectorAll<HTMLButtonElement>('button')) {
       b.setAttribute('aria-pressed', String(b.dataset.value === value))
@@ -221,7 +244,7 @@ function syncRulerUi(): void {
   select('ruler-follow', settings.follow)
   $<HTMLInputElement>('ruler-strength').value = String(settings.strength)
   $<HTMLInputElement>('ruler-blur').value = String(settings.blur)
-  $<HTMLInputElement>('ruler-anchor').value = String(settings.anchor)
+  $<HTMLInputElement>('ruler-anchor').value = String(settings.focusAt)
   $('ruler-lines-row').hidden = settings.step !== 'line'
   $('ruler-anchor-row').hidden = settings.follow !== 'fixed'
 }
@@ -259,7 +282,7 @@ $<HTMLInputElement>('ruler-blur').addEventListener('input', (e) =>
   updateSettings({ blur: Number((e.target as HTMLInputElement).value) })
 )
 $<HTMLInputElement>('ruler-anchor').addEventListener('input', (e) =>
-  updateSettings({ anchor: Number((e.target as HTMLInputElement).value) })
+  updateSettings({ focusAt: Number((e.target as HTMLInputElement).value) })
 )
 
 // Click on a line to move the ruler there (but not when selecting text or clicking a link).

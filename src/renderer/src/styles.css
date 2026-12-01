@@ -256,3 +256,23 @@ kbd {
   font-size: 12px;
 }
 .link-button:hover { text-decoration: underline; }
+
+/* "Back to reading position": shown when the ruler's window is off-screen. */
+.pill {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 50;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bar);
+  color: var(--text);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+  font-size: 13px;
+}
+.pill:hover { border-color: var(--accent); }
+
+/* With the ruler on, leave room after the last page so its last lines can be centered. */
+body.ruler-on .pdfViewer { padding-bottom: 60vh; }

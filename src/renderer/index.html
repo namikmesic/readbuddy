@@ -99,8 +99,8 @@
 
       <div class="panel-row" id="ruler-anchor-row">
         <label class="label" for="ruler-anchor">Reading position on screen</label>
-        <input id="ruler-anchor" type="range" min="15" max="60" step="5" />
-        <div class="range-ends"><span>Higher</span><span>Lower</span></div>
+        <input id="ruler-anchor" type="range" min="30" max="70" step="5" />
+        <div class="range-ends"><span>Higher</span><span>Center</span><span>Lower</span></div>
       </div>
 
       <button id="ruler-reset" class="link-button">Reset to defaults</button>
@@ -125,6 +125,8 @@
       <p>Open a PDF to start reading</p>
       <button id="open-empty">Open PDF…</button>
     </div>
+
+    <button id="back-to-ruler" class="pill" hidden>↓ Back to reading position</button>
 
     <div id="error" hidden></div>
 
