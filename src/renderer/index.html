@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ReadBuddy</title>
+    <!--
+      Content Security Policy: the UI may only load code and data from the app itself.
+      'wasm-unsafe-eval' lets PDF.js run its WebAssembly image decoders.
+      blob: is needed for PDF.js's worker and for rendered images.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self'"
+    />
+  </head>
+  <body>
+    <header id="toolbar">
+      <button id="open" title="Open PDF (⌘O / Ctrl+O)">Open…</button>
+      <span id="title">ReadBuddy</span>
+
+      <div class="group" id="page-controls" hidden>
+        <input id="page-number" type="number" min="1" value="1" aria-label="Page number" />
+        <span id="page-count"></span>
+      </div>
+
+      <div class="group" id="zoom-controls" hidden>
+        <button id="zoom-out" title="Zoom out (⌘− / Ctrl+−)">−</button>
+        <select id="zoom" aria-label="Zoom">
+          <option value="page-width">Fit width</option>
+          <option value="page-fit">Fit page</option>
+          <option value="0.5">50%</option>
+          <option value="0.75">75%</option>
+          <option value="1">100%</option>
+          <option value="1.25">125%</option>
+          <option value="1.5">150%</option>
+          <option value="2">200%</option>
+          <option value="3">300%</option>
+          <option value="custom" id="zoom-custom" hidden disabled></option>
+        </select>
+        <button id="zoom-in" title="Zoom in (⌘+ / Ctrl++)">+</button>
+      </div>
+    </header>
+
+    <!-- PDF.js requires this exact structure: an absolutely positioned scroll
+         container holding a div with class "pdfViewer". -->
+    <div id="viewerContainer">
+      <div id="viewer" class="pdfViewer"></div>
+    </div>
+
+    <div id="empty">
+      <p>Open a PDF to start reading</p>
+      <button id="open-empty">Open PDF…</button>
+    </div>
+
+    <div id="error" hidden></div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

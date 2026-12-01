@@ -1,0 +1,24 @@
+{
+  "name": "readbuddy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PDF/e-book reader with an integrated AI assistant",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite build && electron .",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "electron": "^45.5.0",
+    "electron-vite": "^6.0.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vite-plugin-static-copy": "^4.1.1"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438"
+  }
+}

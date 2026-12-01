@@ -1,0 +1,130 @@
+// MAIN PROCESS — the "backend". Plain Node.js with access to the file system,
+// native dialogs and menus. Later: the Claude API key, API calls, SQLite.
+//
+// It has no DOM. The UI runs in a separate renderer process, and the two talk
+// over IPC (see src/preload/index.ts for the bridge).
+
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
+import { IPC, type OpenedBook } from '../shared/api'
+
+let mainWindow: BrowserWindow | null = null
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1100,
+    height: 900,
+    show: false, // shown once ready, avoids a white flash
+    title: 'ReadBuddy',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      // Security defaults, spelled out: the UI gets no Node.js access at all,
+      // only the small API the preload script exposes.
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+
+  mainWindow.once('ready-to-show', () => mainWindow?.show())
+
+  // Links inside a PDF (http://...) open in the real browser, never inside our window.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (url !== mainWindow?.webContents.getURL()) event.preventDefault()
+  })
+
+  // In `npm run dev`, electron-vite serves the UI with live reload.
+  // Otherwise load the built files from disk.
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+async function openBook(path: string): Promise<void> {
+  if (!mainWindow) return
+  try {
+    const data = await readFile(path)
+    const book: OpenedBook = { name: basename(path), path, data: new Uint8Array(data) }
+    mainWindow.webContents.send(IPC.bookOpened, book)
+    app.addRecentDocument(path)
+  } catch (err) {
+    dialog.showErrorBox('Could not open file', `${path}\n\n${String(err)}`)
+  }
+}
+
+async function showOpenDialog(): Promise<void> {
+  if (!mainWindow) return
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'],
+    filters: [{ name: 'PDF', extensions: ['pdf'] }]
+  })
+  if (!result.canceled && result.filePaths[0]) await openBook(result.filePaths[0])
+}
+
+/** A .pdf path given on the command line: `npm start -- ~/books/sicp.pdf` */
+function pdfFromCommandLine(): string | undefined {
+  return process.argv
+    .slice(1)
+    .filter((arg) => arg.toLowerCase().endsWith('.pdf'))
+    .map((arg) => resolve(arg))
+    .find((path) => existsSync(path))
+}
+
+function buildMenu(): void {
+  const isMac = process.platform === 'darwin'
+  const template: Electron.MenuItemConstructorOptions[] = [
+    ...(isMac ? [{ role: 'appMenu' as const }] : []),
+    {
+      label: 'File',
+      submenu: [
+        { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => showOpenDialog() },
+        { type: 'separator' },
+        isMac ? { role: 'close' } : { role: 'quit' }
+      ]
+    },
+    // Needed on macOS for Cmd+C / Cmd+A to work in the text layer.
+    { role: 'editMenu' },
+    {
+      label: 'View',
+      // No built-in zoom items here on purpose: Cmd +/- zoom the PDF (handled in the UI),
+      // not the whole window.
+      submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'togglefullscreen' }]
+    },
+    { role: 'windowMenu' }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+ipcMain.handle(IPC.showOpenDialog, () => showOpenDialog())
+
+// The UI tells us when it's listening, so a book from the command line isn't sent too early.
+ipcMain.once(IPC.rendererReady, () => {
+  const path = pdfFromCommandLine()
+  if (path) openBook(path)
+})
+
+// macOS: "Open With → ReadBuddy" or dropping a file on the Dock icon.
+app.on('open-file', (event, path) => {
+  event.preventDefault()
+  if (app.isReady()) openBook(path)
+})
+
+app.whenReady().then(() => {
+  buildMenu()
+  createWindow()
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
