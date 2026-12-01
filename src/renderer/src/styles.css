@@ -81,9 +81,6 @@ button:hover { border-color: var(--muted); }
   position: absolute;
   inset: var(--toolbar-h) 0 0 0;
   overflow: auto;
-  /* Makes the container the "backdrop root": the ruler's blur only samples the
-     pages, never the toolbar above (which would smear its colors in). */
-  clip-path: inset(0);
 }
 .pdfViewer { padding: 16px 0; }
 .pdfViewer .page {
@@ -205,12 +202,15 @@ kbd {
   position: absolute;
   top: 0;
   left: 0;
-  /* Frosted glass: blur of whatever is behind (set from JS), no tint. */
-  backdrop-filter: var(--glass-filter);
+  overflow: hidden;
 }
 
-/* The paper: frosted from the paper edge (--y1) downwards. */
-.ruler-veil {
+/* The blurred copy of a page, stretched over the page. */
+.ruler-blurred { display: block; width: 100%; height: 100%; }
+
+/* Each page gets its own frosted piece. On the current page it starts at the
+   paper edge (--y1); other pages below / beside it are frosted entirely. */
+.ruler-veil.paper {
   mask-image: linear-gradient(to bottom, transparent calc(var(--y1) - var(--fy)), #000 var(--y1));
 }
 

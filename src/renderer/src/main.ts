@@ -169,6 +169,10 @@ eventBus.on('scalechanging', ({ scale }: { scale: number }) => {
   rememberPosition()
 })
 eventBus.on('spreadmodechanged', () => ruler.afterLayoutChange())
+// The ruler keeps blurred copies of pages; tell it when PDF.js redraws one.
+eventBus.on('pagerendered', ({ pageNumber, isDetailView }: { pageNumber: number; isDetailView?: boolean }) => {
+  if (!isDetailView) ruler.pageRendered(pageNumber)
+})
 
 // --- Toolbar -> viewer ---------------------------------------------------------
 $('open').addEventListener('click', () => window.readbuddy.showOpenDialog())

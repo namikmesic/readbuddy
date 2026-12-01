@@ -5,10 +5,17 @@
 // scroll container, so it scrolls with the pages for free (pointer-events: none
 // lets clicks and text selection pass through). Inside it:
 //
-//   veil   the "paper": a frosted sheet (backdrop blur, no tint) covering everything
-//          below the current line / sentence / paragraph. A CSS mask starts it at
-//          the paper edge (--y1), which our animation updates every frame.
-//          No edge line: the blur fading in is the edge.
+//   veils  the "paper": a blurred copy of each page laid exactly over it. The copy
+//          is made once, right after PDF.js draws the page (at quarter resolution:
+//          once blurred, nobody can tell). A live backdrop blur would smear the
+//          page's white into the dark background and fade out near the window
+//          edges, because it can only see what's on screen. Each piece has a role:
+//            current page          frosted from the paper edge down (a CSS mask
+//                                  starts at --y1, updated every animation frame)
+//            pages after it, and   fully frosted, so the only sharp text is where
+//            the other page of a   you're reading
+//            two-page spread
+//            pages before it       no veil, sharp
 //
 // The paper always spans whole lines: it starts under the last line of the current
 // unit, even if the next sentence begins on that line.
@@ -64,7 +71,9 @@ interface Box {
 /** The parts of PDF.js's PDFViewer the ruler needs. */
 interface ViewerLike {
   currentPageNumber: number
-  getPageView(index: number): { div: HTMLDivElement; viewport: { width: number } } | undefined
+  getPageView(
+    index: number
+  ): { div: HTMLDivElement; viewport: { width: number }; canvas?: HTMLCanvasElement | null } | undefined
 }
 
 /** One duration and easing for the window and the page scroll, so they move as one. */
@@ -82,11 +91,15 @@ export class ReadingRuler {
 
   private userScrolled = false
   private autoScrollUntil = 0
-  private band: { top: number; bottom: number } | null = null
-  private bandCheck = 0
+  private scrollCheck = 0
 
   private readonly layer = document.createElement('div')
-  private readonly veil = document.createElement('div')
+  /** Pool of frosted pieces, one per page on or near the screen. */
+  private readonly veils: HTMLDivElement[] = []
+  /** Pages that could be on screen, with their boxes in content coordinates. */
+  private pageBoxes: { page: number; box: Box }[] = []
+  /** Blurred copies of rendered pages, keyed by page number. */
+  private blurred = new Map<number, { canvas: HTMLCanvasElement; source: HTMLCanvasElement; blur: number }>()
 
   /** Called whenever the ruler moves (for saving the reading position). */
   onMove: (pos: RulerPosition) => void = () => {}
@@ -100,19 +113,17 @@ export class ReadingRuler {
     private readonly viewer: ViewerLike
   ) {
     this.layer.className = 'ruler-layer'
-    this.veil.className = 'ruler-veil'
-    this.layer.append(this.veil)
     this.layer.hidden = true
     container.append(this.layer)
 
     container.addEventListener('scroll', () => {
       // Tell our own auto-scrolling apart from the user scrolling away.
       if (performance.now() > this.autoScrollUntil) this.userScrolled = true
-      // Keep the frosted band covering whatever is on screen.
-      if (!this.bandCheck) {
-        this.bandCheck = requestAnimationFrame(() => {
-          this.bandCheck = 0
-          this.ensureBand()
+      // Pages coming into view need their frosted piece.
+      if (!this.scrollCheck) {
+        this.scrollCheck = requestAnimationFrame(() => {
+          this.scrollCheck = 0
+          this.measurePages()
           this.writeWindow()
           this.reportVisibility()
         })
@@ -135,7 +146,8 @@ export class ReadingRuler {
     this.resolved.clear()
     this.unitCache.clear()
     this.cur = null
-    this.band = null
+    this.pageBoxes = []
+    this.blurred.clear()
     this.draw(false)
   }
 
@@ -232,6 +244,12 @@ export class ReadingRuler {
       // In "stays put" mode the book slides so the clicked sentence comes to the focus spot.
       if (line >= 0) this.moveTo({ page: pageNumber, unit: this.findUnit(units, line, x) }, this.settings.follow === 'fixed')
     })
+  }
+
+  /** PDF.js (re)drew a page: its blurred copy is out of date. */
+  pageRendered(page: number): void {
+    this.blurred.delete(page)
+    if (this.pageBoxes.some((p) => p.page === page)) this.writeWindow()
   }
 
   /** Scroll back to the reading window (e.g. after scrolling away). */
@@ -458,7 +476,6 @@ export class ReadingRuler {
 
   /** Redraw at the current position. `animate`: glide there (else jump). */
   private draw(animate: boolean): void {
-    const { blur } = this.settings
     const g = this.settings.enabled && this.doc && this.cur ? this.geometry(this.cur) : null
     this.layer.hidden = !g
     if (!g) {
@@ -474,8 +491,6 @@ export class ReadingRuler {
     this.layer.style.width = `${this.layerSize.width}px`
     this.layer.style.height = `${this.layerSize.height}px`
 
-    // Look: pure frosted glass (blur only, no tint).
-    this.layer.style.setProperty('--glass-filter', blur > 0 ? `blur(${blur}px) saturate(1.35)` : 'none')
     // Soft paper edge, fading in within the line's own padding.
     this.layer.style.setProperty('--fy', `${Math.max(2, g.size * 0.22)}px`)
 
@@ -487,34 +502,99 @@ export class ReadingRuler {
       if (this.anim) this.anim.win = undefined
       this.win = g.hole
     }
-    this.ensureBand()
+    this.measurePages()
     this.writeWindow()
   }
 
-  /** The frosted veil spans a band of a few screens around the window and the
-   *  view (a veil as tall as a 1000-page book would be needlessly expensive). */
-  private ensureBand(): void {
-    if (!this.win) return
+  /** Find the pages that could be on screen (or near it) and where they are. */
+  private measurePages(): void {
     const c = this.container
-    const viewTop = c.scrollTop
-    const viewBottom = viewTop + c.clientHeight
-    const margin = c.clientHeight * 0.5
-    const b = this.band
-    if (b && this.win.top >= b.top + margin && this.win.bottom <= b.bottom - margin && viewTop >= b.top && viewBottom <= b.bottom) {
-      return
+    const numPages = this.doc?.numPages ?? 0
+    const cBox = c.getBoundingClientRect()
+    const near = new Set<number>()
+    for (const center of [this.viewer.currentPageNumber, this.cur?.page ?? 0]) {
+      for (let p = center - 6; p <= center + 6; p++) if (p >= 1 && p <= numPages) near.add(p)
     }
-    const top = Math.max(0, Math.min(this.win.top, viewTop) - c.clientHeight * 1.5)
-    const bottom = Math.min(this.layerSize.height, Math.max(this.win.bottom, viewBottom) + c.clientHeight * 1.5)
-    this.band = { top, bottom }
-    this.veil.style.transform = `translateY(${top}px)`
-    this.veil.style.width = `${this.layerSize.width}px`
-    this.veil.style.height = `${bottom - top}px`
+    const top = c.scrollTop - c.clientHeight
+    const bottom = c.scrollTop + c.clientHeight * 2
+    this.pageBoxes = []
+    this.blurred.clear()
+    for (const page of [...near].sort((a, b) => a - b)) {
+      const div = this.viewer.getPageView(page - 1)?.div
+      if (!div) continue
+      const r = div.getBoundingClientRect()
+      const left = r.left - cBox.left + c.scrollLeft + div.clientLeft
+      const y = r.top - cBox.top + c.scrollTop + div.clientTop
+      const box = { left, top: y, right: left + div.clientWidth, bottom: y + div.clientHeight }
+      if (box.bottom >= top && box.top <= bottom) this.pageBoxes.push({ page, box })
+    }
   }
 
-  /** Move the paper edge (the veil's mask reads --y1). */
+  /** Give each nearby page its frosted piece for the current paper edge. */
   private writeWindow(): void {
-    if (!this.win || !this.band) return
-    this.veil.style.setProperty('--y1', `${this.win.bottom - this.band.top}px`)
+    if (!this.win) return
+    const edge = this.win.bottom
+    const current = this.pageBoxes.find((p) => p.page === this.cur?.page)?.box
+    let used = 0
+    for (const { page, box } of this.pageBoxes) {
+      let role: 'none' | 'full' | 'paper'
+      if (current && Math.abs(box.top - current.top) < 2) {
+        role = page === this.cur?.page ? 'paper' : 'full' // same row: two-page spread
+      } else if (box.bottom <= edge) role = 'none' // already read: sharp
+      else if (box.top >= edge) role = 'full' // still to come: frosted
+      else role = 'paper' // the edge is on this page (while gliding across pages)
+      if (role === 'none') continue
+      const copy = this.blurredCopy(page)
+      if (!copy) continue // not drawn by PDF.js yet: nothing to blur
+
+      let el = this.veils[used]
+      if (!el) {
+        el = document.createElement('div')
+        el.className = 'ruler-veil'
+        this.veils.push(el)
+        this.layer.append(el)
+      }
+      used++
+      if (el.firstChild !== copy) el.replaceChildren(copy)
+      el.hidden = false
+      el.style.transform = `translate(${box.left}px, ${box.top}px)`
+      el.style.width = `${box.right - box.left}px`
+      el.style.height = `${box.bottom - box.top}px`
+      el.classList.toggle('paper', role === 'paper')
+      if (role === 'paper') el.style.setProperty('--y1', `${edge - box.top}px`)
+    }
+    for (let i = used; i < this.veils.length; i++) this.veils[i].hidden = true
+    // Forget copies of pages that are far away.
+    for (const page of this.blurred.keys()) {
+      if (!this.pageBoxes.some((p) => p.page === page)) this.blurred.delete(page)
+    }
+  }
+
+  /** A blurred copy of a page's canvas, made once and reused while it's current. */
+  private blurredCopy(page: number): HTMLCanvasElement | null {
+    const source = this.viewer.getPageView(page - 1)?.canvas
+    if (!source || !source.width || !source.height) return null
+    const blur = this.settings.blur
+    const cached = this.blurred.get(page)
+    if (cached && cached.source === source && cached.blur === blur) return cached.canvas
+
+    const scale = 0.25 // quarter resolution: invisible once blurred, 16x less work
+    const canvas = cached?.canvas ?? document.createElement('canvas')
+    canvas.className = 'ruler-blurred'
+    canvas.width = Math.max(1, Math.round(source.width * scale))
+    canvas.height = Math.max(1, Math.round(source.height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    // Paper white underneath, so the blur's soft edge fades to white, not to see-through.
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    // The setting is in CSS pixels; convert to this copy's pixels.
+    const cssWidth = source.clientWidth || source.width
+    const px = blur * (canvas.width / cssWidth)
+    ctx.filter = px > 0 ? `blur(${px}px)` : 'none'
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+    this.blurred.set(page, { canvas, source, blur })
+    return canvas
   }
 
   /** Restart the clock from where everything is right now (for retargeting mid-move). */
@@ -551,7 +631,6 @@ export class ReadingRuler {
       if (a.scroll) {
         this.container.scrollTo(lerp(a.scroll.fromLeft, a.scroll.toLeft), lerp(a.scroll.fromTop, a.scroll.toTop))
       }
-      this.ensureBand()
       this.writeWindow()
       if (t < 1 && this.anim === a) {
         a.raf = requestAnimationFrame(tick)
