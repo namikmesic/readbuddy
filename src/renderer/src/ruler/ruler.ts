@@ -113,8 +113,15 @@ export class ReadingRuler {
   }
 
   applySettings(settings: RulerSettings): void {
+    const prev = this.settings
     this.settings = { ...settings }
     this.render()
+    // Position or scrolling mode changed: move the current line there right away,
+    // so the slider gives live feedback instead of waiting for the next keypress.
+    if (settings.anchor !== prev.anchor || settings.follow !== prev.follow) {
+      const pl = this.pos && this.resolved.get(this.pos.page)
+      if (settings.enabled && this.pos && pl) this.scrollIntoView(pl, this.pos, true)
+    }
   }
 
   /** Text of the line(s) under the ruler. Handy later for "ask AI about this". */

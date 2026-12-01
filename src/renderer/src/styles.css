@@ -233,3 +233,4 @@ kbd {
   border-radius: 3px;
   mix-blend-mode: multiply;
 }
+.range-ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: -2px; }
