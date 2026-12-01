@@ -5,7 +5,7 @@
 // scroll container, so it scrolls with the pages for free (pointer-events: none
 // lets clicks and text selection pass through). Inside it:
 //
-//   veil   the "paper": a frosted sheet (tint + backdrop blur) covering everything
+//   veil   the "paper": a frosted sheet (backdrop blur, no tint) covering everything
 //          below the current line / sentence / paragraph. A CSS mask starts it at
 //          the paper edge (--y1), which our animation updates every frame.
 //   edge   a thin soft line along the top of the paper, so the sheet reads as one.
@@ -21,9 +21,7 @@ export interface RulerSettings {
   enabled: boolean
   /** Move the paper by a line, a sentence or a paragraph. */
   step: StepMode
-  /** 10–90: how opaque the paper is. */
-  strength: number
-  /** 0–20 px: frosted-glass blur of the text under the paper. */
+  /** 0–20 px: how strongly the text under the paper is blurred. */
   blur: number
   /** 'fixed': the paper edge stays at one height on screen and the book slides
    *  up underneath. 'edges': the paper moves down; the book scrolls near the edge. */
@@ -35,9 +33,8 @@ export interface RulerSettings {
 export const DEFAULT_RULER: RulerSettings = {
   enabled: false,
   step: 'sentence',
-  // Opaque enough to clearly read as a sheet; the blur makes the text under it
-  // unreadable while the page's shape still shows through.
-  strength: 45,
+  // Enough to make the text under the paper unreadable while the page's shape
+  // still shows through. No tint: the paper is pure frosted glass.
   blur: 8,
   follow: 'fixed',
   // Slightly below center: the text you're reading sits just above the edge.
@@ -463,7 +460,7 @@ export class ReadingRuler {
 
   /** Redraw at the current position. `animate`: glide there (else jump). */
   private draw(animate: boolean): void {
-    const { strength, blur } = this.settings
+    const { blur } = this.settings
     const g = this.settings.enabled && this.doc && this.cur ? this.geometry(this.cur) : null
     this.layer.hidden = !g
     if (!g) {
@@ -479,9 +476,7 @@ export class ReadingRuler {
     this.layer.style.width = `${this.layerSize.width}px`
     this.layer.style.height = `${this.layerSize.height}px`
 
-    // Look: tint strength + frosted blur, set as CSS variables.
-    const s = strength / 100
-    this.layer.style.setProperty('--glass-bg', `rgba(var(--paper-rgb), ${0.35 + s * 0.65})`)
+    // Look: pure frosted glass (blur only, no tint).
     this.layer.style.setProperty('--glass-filter', blur > 0 ? `blur(${blur}px) saturate(1.35)` : 'none')
     // Soft paper edge, fading in within the line's own padding.
     this.layer.style.setProperty('--fy', `${Math.max(2, g.size * 0.22)}px`)

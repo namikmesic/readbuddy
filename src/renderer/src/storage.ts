@@ -40,7 +40,7 @@ export function loadRulerSettings(): RulerSettings {
   if (raw.step === 'line' || raw.step === 'sentence' || raw.step === 'paragraph') saved.step = raw.step
   if (raw.follow === 'fixed' || raw.follow === 'edges') saved.follow = raw.follow
   if (typeof raw.edgeAt === 'number') saved.edgeAt = raw.edgeAt
-  // Strength/blur were tuned for the old spotlight; start the paper from its own defaults.
+  if (typeof raw.blur === 'number') saved.blur = raw.blur
   return saved
 }
 

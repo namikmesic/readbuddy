@@ -50,7 +50,7 @@ npm start -- ~/books/some.pdf  # build, then open a file straight away
 
 ## Reading ruler
 
-A sheet of frosted paper over everything below what you're reading, except it knows where the lines, sentences and paragraphs are. Turn it on with **R** or the **Ruler** button; the **▾** next to it opens the settings.
+A sheet of frosted glass over everything below what you're reading, except it knows where the lines, sentences and paragraphs are. Turn it on with **R** or the **Ruler** button; the **▾** next to it opens the settings.
 
 | Key | Does |
 |---|---|
@@ -60,7 +60,7 @@ A sheet of frosted paper over everything below what you're reading, except it kn
 | `Shift`+`↓` `↑` or `]` `[` | Jump a whole paragraph |
 | Click | Move the paper to that spot |
 
-- **Paper strength** (how opaque) and **Blur** (frosted glass) are separate sliders.
+- The paper is pure frosted glass: no tint, just **Blur** (adjustable), so the page keeps its own colors.
 - **Scrolling:** "Paper stays put" keeps the paper edge at one height on screen while the book slides up underneath (both run on one animation clock, so the edge doesn't wobble); "Paper moves" moves the paper down the screen instead. A long paragraph that doesn't fit above the edge keeps its first line in view.
 - The paper always spans whole lines: it starts under the last line of the current sentence, even if the next sentence starts on that line. A sentence that wouldn't move the paper (it ends on the same line) is skipped.
 - If the paper is off-screen, a **Back to reading position** button appears.

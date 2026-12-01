@@ -240,7 +240,6 @@ function syncRulerUi(): void {
   }
   select('ruler-step', settings.step)
   select('ruler-follow', settings.follow)
-  $<HTMLInputElement>('ruler-strength').value = String(settings.strength)
   $<HTMLInputElement>('ruler-blur').value = String(settings.blur)
   $<HTMLInputElement>('ruler-anchor').value = String(settings.edgeAt)
   $('ruler-anchor-row').hidden = settings.follow !== 'fixed'
@@ -268,9 +267,6 @@ const onPick = (groupId: string, apply: (value: string) => void): void => {
 }
 onPick('ruler-step', (v) => updateSettings({ step: v as RulerSettings['step'] }))
 onPick('ruler-follow', (v) => updateSettings({ follow: v as RulerSettings['follow'] }))
-$<HTMLInputElement>('ruler-strength').addEventListener('input', (e) =>
-  updateSettings({ strength: Number((e.target as HTMLInputElement).value) })
-)
 // Reset everything except on/off.
 $('ruler-reset').addEventListener('click', () => updateSettings({ ...DEFAULT_RULER, enabled: settings.enabled }))
 $<HTMLInputElement>('ruler-blur').addEventListener('input', (e) =>
