@@ -8,7 +8,7 @@
 //   veil   the "paper": a frosted sheet (backdrop blur, no tint) covering everything
 //          below the current line / sentence / paragraph. A CSS mask starts it at
 //          the paper edge (--y1), which our animation updates every frame.
-//   edge   a thin soft line along the top of the paper, so the sheet reads as one.
+//          No edge line: the blur fading in is the edge.
 //
 // The paper always spans whole lines: it starts under the last line of the current
 // unit, even if the next sentence begins on that line.
@@ -87,7 +87,6 @@ export class ReadingRuler {
 
   private readonly layer = document.createElement('div')
   private readonly veil = document.createElement('div')
-  private readonly edge = document.createElement('div')
 
   /** Called whenever the ruler moves (for saving the reading position). */
   onMove: (pos: RulerPosition) => void = () => {}
@@ -102,8 +101,7 @@ export class ReadingRuler {
   ) {
     this.layer.className = 'ruler-layer'
     this.veil.className = 'ruler-veil'
-    this.edge.className = 'ruler-edge'
-    this.layer.append(this.veil, this.edge)
+    this.layer.append(this.veil)
     this.layer.hidden = true
     container.append(this.layer)
 
@@ -517,8 +515,6 @@ export class ReadingRuler {
   private writeWindow(): void {
     if (!this.win || !this.band) return
     this.veil.style.setProperty('--y1', `${this.win.bottom - this.band.top}px`)
-    this.edge.style.transform = `translateY(${this.win.bottom}px)`
-    this.edge.style.width = `${this.layerSize.width}px`
   }
 
   /** Restart the clock from where everything is right now (for retargeting mid-move). */

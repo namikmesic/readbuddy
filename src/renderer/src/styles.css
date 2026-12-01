@@ -214,13 +214,6 @@ kbd {
   mask-image: linear-gradient(to bottom, transparent calc(var(--y1) - var(--fy)), #000 var(--y1));
 }
 
-/* A thin soft line along the paper's top, so it reads as one sheet. */
-.ruler-layer > .ruler-edge {
-  height: 1px;
-  background: rgba(0, 0, 0, 0.14);
-  backdrop-filter: none;
-  box-shadow: 0 -1px 6px rgba(0, 0, 0, 0.12), 0 1px 0 rgba(255, 255, 255, 0.5);
-}
 
 
 .range-ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: -2px; }
