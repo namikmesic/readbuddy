@@ -42,7 +42,7 @@ export const DEFAULT_RULER: RulerSettings = {
   step: 'sentence',
   // Enough to make the text under the paper unreadable while the page's shape
   // still shows through. No tint: the paper is pure frosted glass.
-  blur: 8,
+  blur: 5, // 20% along the 1–20 slider
   follow: 'fixed',
   // Slightly below center: the text you're reading sits just above the edge.
   edgeAt: 60
