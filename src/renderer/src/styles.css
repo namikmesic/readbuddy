@@ -200,7 +200,6 @@ kbd {
   z-index: 10;
   overflow: hidden;
   pointer-events: none;
-  --ease: cubic-bezier(0.37, 0, 0.63, 1); /* ease-in-out-sine: gentle start and stop */
 }
 .ruler-layer > div {
   position: absolute;
@@ -211,16 +210,6 @@ kbd {
   backdrop-filter: var(--glass-filter);
 }
 
-/* The window edges are registered custom properties, so they can be animated. */
-@property --y0 { syntax: '<length>'; inherits: false; initial-value: 0px; }
-@property --y1 { syntax: '<length>'; inherits: false; initial-value: 0px; }
-@property --x0 { syntax: '<length>'; inherits: false; initial-value: 0px; }
-@property --x1 { syntax: '<length>'; inherits: false; initial-value: 0px; }
-
-.ruler-veil {
-  transition: --y0 var(--dur) var(--ease), --y1 var(--dur) var(--ease),
-    --x0 var(--dur) var(--ease), --x1 var(--dur) var(--ease);
-}
 /* Spotlight: frosted everywhere except a soft-edged window. Two gradient masks,
    added together: "outside the window's rows" + "outside the window's columns".
    The fades run inward from the window edge (--fy / --fx). */
@@ -236,10 +225,6 @@ kbd {
   mask-image: linear-gradient(to bottom, transparent calc(var(--y1) - var(--fy)), #000 var(--y1));
 }
 
-.ruler-instant, .ruler-instant > div { transition: none !important; }
-@media (prefers-reduced-motion: reduce) {
-  .ruler-layer > div { transition: none !important; }
-}
 
 :root { --paper-rgb: 246, 243, 236; }
 @media (prefers-color-scheme: dark) {

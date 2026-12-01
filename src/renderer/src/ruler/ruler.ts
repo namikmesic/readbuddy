@@ -6,16 +6,13 @@
 // lets clicks and text selection pass through). Inside it:
 //
 //   veil     a frosted sheet (tint + backdrop blur) with a soft-edged window cut
-//            out of it by a CSS mask. The window edges are CSS custom properties
-//            (--y0 --y1 --x0 --x1) registered with @property, so the browser can
-//            animate them smoothly.
+//            out of it by a CSS mask. The window edges are CSS variables
+//            (--y0 --y1 --x0 --x1) that our animation updates every frame.
 //
 // The window always shows whole lines: from the line where the sentence starts to
 // the line where it ends. Neighbouring sentences sharing those lines show too; the
 // next step simply moves on to the next sentence's lines.
 //
-// The veil only covers a band of a few screens around the reading position (a
-// frosted layer the height of a 1000-page book would be needlessly expensive).
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { extractLines, type PageLines } from './lines'
@@ -81,7 +78,7 @@ interface ViewerLike {
   getPageView(index: number): { div: HTMLDivElement; viewport: { width: number } } | undefined
 }
 
-/** Shared by the CSS transitions and the scroll animation, so they move as one. */
+/** One duration and easing for the window and the page scroll, so they move as one. */
 const DURATION = 360
 const easeInOutSine = (t: number): number => -(Math.cos(Math.PI * t) - 1) / 2
 
@@ -96,7 +93,6 @@ export class ReadingRuler {
 
   private userScrolled = false
   private autoScrollUntil = 0
-  private scrollAnim = 0
   private band: { top: number; bottom: number } | null = null
   private bandCheck = 0
 
@@ -118,7 +114,6 @@ export class ReadingRuler {
     this.veil.className = 'ruler-veil'
     this.layer.append(this.veil)
     this.layer.hidden = true
-    this.layer.style.setProperty('--dur', `${DURATION}ms`)
     container.append(this.layer)
 
     container.addEventListener('scroll', () => {
@@ -128,7 +123,8 @@ export class ReadingRuler {
       if (!this.bandCheck) {
         this.bandCheck = requestAnimationFrame(() => {
           this.bandCheck = 0
-          if (!this.bandCoversView()) this.draw(false)
+          this.ensureBand()
+          this.writeWindow()
           this.reportVisibility()
         })
       }
@@ -205,7 +201,7 @@ export class ReadingRuler {
   placeAtView(): Promise<void> {
     return this.enqueue(async () => {
       const target = await this.firstVisibleUnit()
-      if (target) this.moveTo(target, false)
+      if (target) this.moveTo(target, this.settings.follow === 'fixed')
     })
   }
 
@@ -244,7 +240,8 @@ export class ReadingRuler {
         }
       })
       // ...then the unit covering that spot on the line.
-      if (line >= 0) this.moveTo({ page: pageNumber, unit: this.findUnit(units, line, x) }, false)
+      // In "stays put" mode the book slides so the clicked sentence comes to the focus spot.
+      if (line >= 0) this.moveTo({ page: pageNumber, unit: this.findUnit(units, line, x) }, this.settings.follow === 'fixed')
     })
   }
 
@@ -469,13 +466,22 @@ export class ReadingRuler {
     return g.hole.bottom > c.scrollTop && g.hole.top < c.scrollTop + c.clientHeight
   }
 
-  private bandCoversView(): boolean {
-    if (!this.band || this.layer.hidden) return true
-    const c = this.container
-    return this.band.top <= c.scrollTop && this.band.bottom >= c.scrollTop + c.clientHeight
-  }
+  // --- Drawing & motion ---------------------------------------------------------------
+  //
+  // The window and the page scroll are animated by ONE clock, in the same frame.
+  // In "stays put" mode both move by the same distance with the same easing, so
+  // window-on-screen = window-in-page minus scroll stays exactly constant: the
+  // window holds still and the book slides underneath.
 
-  // --- Drawing ---------------------------------------------------------------------------
+  /** Where the window currently is, in content coordinates. */
+  private win: Box | null = null
+  private layerSize = { width: 0, height: 0 }
+  private anim: {
+    t0: number
+    raf: number
+    win?: { from: Box; to: Box }
+    scroll?: { fromTop: number; toTop: number; fromLeft: number; toLeft: number }
+  } | null = null
 
   /** Redraw at the current position. `animate`: glide there (else jump). */
   private draw(animate: boolean): void {
@@ -488,10 +494,12 @@ export class ReadingRuler {
     }
 
     // The layer covers exactly the scrollable content, so it never adds extra scrolling.
-    const layerW = Math.max(this.viewerEl.scrollWidth, this.container.clientWidth)
-    const layerH = this.viewerEl.offsetTop + this.viewerEl.offsetHeight
-    this.layer.style.width = `${layerW}px`
-    this.layer.style.height = `${layerH}px`
+    this.layerSize = {
+      width: Math.max(this.viewerEl.scrollWidth, this.container.clientWidth),
+      height: this.viewerEl.offsetTop + this.viewerEl.offsetHeight
+    }
+    this.layer.style.width = `${this.layerSize.width}px`
+    this.layer.style.height = `${this.layerSize.height}px`
 
     // Look: tint strength + frosted blur, set as CSS variables.
     const s = strength / 100
@@ -506,56 +514,91 @@ export class ReadingRuler {
     this.veil.classList.toggle('paper', style === 'paper')
     this.veil.classList.toggle('spotlight', style === 'spotlight')
 
-    // The veil spans a band of a few screens around the reading spot and the view.
-    // When it has to move, it first jumps without animation, keeping the window
-    // visually in place, then the window glides to its new spot.
+    if (animate && this.win && !reducedMotion()) {
+      const anim = this.rebaseAnimation()
+      anim.win = { from: { ...this.win }, to: g.hole }
+      this.runAnimation()
+    } else {
+      if (this.anim) this.anim.win = undefined
+      this.win = g.hole
+    }
+    this.ensureBand()
+    this.writeWindow()
+  }
+
+  /** The frosted veil spans a band of a few screens around the window and the
+   *  view (a veil as tall as a 1000-page book would be needlessly expensive). */
+  private ensureBand(): void {
+    if (!this.win) return
     const c = this.container
     const viewTop = c.scrollTop
     const viewBottom = viewTop + c.clientHeight
     const margin = c.clientHeight * 0.5
-    const needsNewBand =
-      !this.band ||
-      g.hole.top < this.band.top + margin ||
-      g.hole.bottom > this.band.bottom - margin ||
-      viewTop < this.band.top ||
-      viewBottom > this.band.bottom
-    if (needsNewBand) {
-      const old = this.band
-      const top = Math.max(0, Math.min(g.hole.top, viewTop) - c.clientHeight * 1.5)
-      const bottom = Math.min(layerH, Math.max(g.hole.bottom, viewBottom) + c.clientHeight * 1.5)
-      this.band = { top, bottom }
-      this.instantly(this.veil, () => {
-        this.veil.style.transform = `translateY(${top}px)`
-        this.veil.style.width = `${layerW}px`
-        this.veil.style.height = `${bottom - top}px`
-        if (old) {
-          // Re-express the current window relative to the new band (no visual change).
-          const shift = top - old.top
-          for (const v of ['--y0', '--y1']) {
-            const value = parseFloat(this.veil.style.getPropertyValue(v)) || 0
-            this.veil.style.setProperty(v, `${value - shift}px`)
-          }
-        }
-      })
+    const b = this.band
+    if (b && this.win.top >= b.top + margin && this.win.bottom <= b.bottom - margin && viewTop >= b.top && viewBottom <= b.bottom) {
+      return
     }
-
-    const band = this.band!
-    const setWindow = (): void => {
-      this.veil.style.setProperty('--y0', `${g.hole.top - band.top}px`)
-      this.veil.style.setProperty('--y1', `${g.hole.bottom - band.top}px`)
-      this.veil.style.setProperty('--x0', `${g.hole.left}px`)
-      this.veil.style.setProperty('--x1', `${g.hole.right}px`)
-    }
-    if (animate) setWindow()
-    else this.instantly(this.layer, setWindow)
+    const top = Math.max(0, Math.min(this.win.top, viewTop) - c.clientHeight * 1.5)
+    const bottom = Math.min(this.layerSize.height, Math.max(this.win.bottom, viewBottom) + c.clientHeight * 1.5)
+    this.band = { top, bottom }
+    this.veil.style.transform = `translateY(${top}px)`
+    this.veil.style.width = `${this.layerSize.width}px`
+    this.veil.style.height = `${bottom - top}px`
   }
 
-  /** Apply style changes with transitions switched off (for jumps, zoom, resize). */
-  private instantly(el: HTMLElement, apply: () => void): void {
-    el.classList.add('ruler-instant')
-    apply()
-    void el.offsetWidth // force the browser to apply the styles now
-    el.classList.remove('ruler-instant')
+  /** Cut the window into the veil (its mask reads these variables). */
+  private writeWindow(): void {
+    if (!this.win || !this.band) return
+    this.veil.style.setProperty('--y0', `${this.win.top - this.band.top}px`)
+    this.veil.style.setProperty('--y1', `${this.win.bottom - this.band.top}px`)
+    this.veil.style.setProperty('--x0', `${this.win.left}px`)
+    this.veil.style.setProperty('--x1', `${this.win.right}px`)
+  }
+
+  /** Restart the clock from where everything is right now (for retargeting mid-move). */
+  private rebaseAnimation() {
+    const c = this.container
+    const now = performance.now()
+    if (!this.anim) this.anim = { t0: now, raf: 0 }
+    const a = this.anim
+    a.t0 = now
+    if (a.win && this.win) a.win.from = { ...this.win }
+    if (a.scroll) {
+      a.scroll.fromTop = c.scrollTop
+      a.scroll.fromLeft = c.scrollLeft
+    }
+    return a
+  }
+
+  private runAnimation(): void {
+    const a = this.anim
+    if (!a || a.raf) return
+    const tick = (now: number): void => {
+      const t = Math.max(0, Math.min(1, (now - a.t0) / DURATION))
+      const e = easeInOutSine(t)
+      const lerp = (from: number, to: number): number => from + (to - from) * e
+      if (a.win) {
+        const { from, to } = a.win
+        this.win = {
+          left: lerp(from.left, to.left),
+          right: lerp(from.right, to.right),
+          top: lerp(from.top, to.top),
+          bottom: lerp(from.bottom, to.bottom)
+        }
+      }
+      if (a.scroll) {
+        this.container.scrollTo(lerp(a.scroll.fromLeft, a.scroll.toLeft), lerp(a.scroll.fromTop, a.scroll.toTop))
+      }
+      this.ensureBand()
+      this.writeWindow()
+      if (t < 1 && this.anim === a) {
+        a.raf = requestAnimationFrame(tick)
+      } else {
+        if (this.anim === a) this.anim = null
+        setTimeout(() => this.reportVisibility(), 160)
+      }
+    }
+    a.raf = requestAnimationFrame(tick)
   }
 
   // --- Scrolling -------------------------------------------------------------------------
@@ -577,39 +620,27 @@ export class ReadingRuler {
     if (text.left < c.scrollLeft || text.right > c.scrollLeft + c.clientWidth) left = Math.max(0, text.left)
     if (top === undefined && left === undefined) return
 
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    this.animateScroll(top, left, instant || reduceMotion)
-  }
-
-  /** Scroll with the same duration and easing as the window's CSS transition,
-   *  so in "line stays put" mode the window holds still while the text flows. */
-  private animateScroll(top: number | undefined, left: number | undefined, instant: boolean): void {
-    const c = this.container
-    this.stopScrollAnimation()
     const maxTop = c.scrollHeight - c.clientHeight
     const toTop = top === undefined ? c.scrollTop : Math.max(0, Math.min(maxTop, top))
     const toLeft = left === undefined ? c.scrollLeft : left
-    this.autoScrollUntil = performance.now() + (instant ? 100 : DURATION + 150)
-    if (instant) {
+
+    if (instant || reducedMotion()) {
+      this.stopScrollAnimation()
+      this.autoScrollUntil = performance.now() + 100
       c.scrollTo(toLeft, toTop)
       setTimeout(() => this.reportVisibility(), 120)
       return
     }
-    const fromTop = c.scrollTop
-    const fromLeft = c.scrollLeft
-    const t0 = performance.now()
-    const frame = (now: number): void => {
-      const t = Math.min(1, (now - t0) / DURATION)
-      const e = easeInOutSine(t)
-      c.scrollTo(fromLeft + (toLeft - fromLeft) * e, fromTop + (toTop - fromTop) * e)
-      this.scrollAnim = t < 1 ? requestAnimationFrame(frame) : 0
-      if (t >= 1) setTimeout(() => this.reportVisibility(), 160)
-    }
-    this.scrollAnim = requestAnimationFrame(frame)
+    const anim = this.rebaseAnimation()
+    anim.scroll = { fromTop: c.scrollTop, toTop, fromLeft: c.scrollLeft, toLeft }
+    this.autoScrollUntil = performance.now() + DURATION + 150
+    this.runAnimation()
   }
 
+  /** The user grabbed the wheel/trackpad: stop scrolling for them (the window may finish). */
   private stopScrollAnimation(): void {
-    if (this.scrollAnim) cancelAnimationFrame(this.scrollAnim)
-    this.scrollAnim = 0
+    if (this.anim) this.anim.scroll = undefined
   }
 }
+
+const reducedMotion = (): boolean => window.matchMedia('(prefers-reduced-motion: reduce)').matches
