@@ -11,6 +11,8 @@ import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/
 import 'pdfjs-dist/web/pdf_viewer.css'
 import './styles.css'
 import type { OpenedBook } from '../../shared/api'
+import { ReadingRuler, type RulerSettings } from './ruler/ruler'
+import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
 
 // Parsing happens in a Web Worker (a background thread), so big books don't freeze the UI.
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -20,25 +22,32 @@ const assetUrl = (dir: string): string => new URL(`pdfjs/${dir}/`, window.locati
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
 const container = $<HTMLDivElement>('viewerContainer')
+const viewerEl = $<HTMLDivElement>('viewer')
 const pageInput = $<HTMLInputElement>('page-number')
 const zoomSelect = $<HTMLSelectElement>('zoom')
 const zoomCustom = $<HTMLOptionElement>('zoom-custom')
+const spreadSelect = $<HTMLSelectElement>('spread')
+const rulerToggle = $<HTMLButtonElement>('ruler-toggle')
+const rulerMenu = $<HTMLButtonElement>('ruler-menu')
+const rulerPanel = $<HTMLElement>('ruler-panel')
 
 // --- Viewer setup -----------------------------------------------------------
 // The EventBus is how the viewer's parts talk to each other (and to us):
 // "page changed", "scale changed", "text layer rendered", ...
 const eventBus = new EventBus()
 const linkService = new PDFLinkService({ eventBus, externalLinkTarget: LinkTarget.BLANK })
-const viewer = new PDFViewer({
-  container,
-  viewer: $<HTMLDivElement>('viewer'),
-  eventBus,
-  linkService
-})
+const viewer = new PDFViewer({ container, viewer: viewerEl, eventBus, linkService })
 linkService.setViewer(viewer)
+
+const ruler = new ReadingRuler(container, viewerEl, viewer)
+let settings: RulerSettings = loadRulerSettings()
+ruler.applySettings(settings)
 
 let currentDoc: pdfjs.PDFDocumentProxy | null = null
 let currentTask: pdfjs.PDFDocumentLoadingTask | null = null
+let fingerprint = ''
+/** Saved state to restore once the new document's pages are laid out. */
+let restoreOnInit: ReturnType<typeof loadBookState> = null
 
 async function openBook(book: OpenedBook): Promise<void> {
   hideError()
@@ -56,6 +65,11 @@ async function openBook(book: OpenedBook): Promise<void> {
     const previous = currentTask
     currentTask = loadingTask
     currentDoc = doc
+    // A PDF's fingerprint is an ID stored in the file: same book, same ID, even if renamed.
+    fingerprint = doc.fingerprints[0] ?? book.path
+    restoreOnInit = loadBookState(fingerprint)
+
+    ruler.setDocument(doc)
     viewer.setDocument(doc)
     linkService.setDocument(doc)
     await previous?.destroy() // free the previous book's memory and worker state
@@ -68,8 +82,7 @@ async function openBook(book: OpenedBook): Promise<void> {
 
     $('page-count').textContent = `/ ${doc.numPages}`
     pageInput.max = String(doc.numPages)
-    $('page-controls').hidden = false
-    $('zoom-controls').hidden = false
+    for (const id of ['page-controls', 'zoom-controls', 'reader-controls']) $(id).hidden = false
     $('empty').hidden = true
   } catch (err) {
     const name = (err as { name?: string }).name
@@ -81,13 +94,36 @@ async function openBook(book: OpenedBook): Promise<void> {
   }
 }
 
-// --- Viewer events -> toolbar ------------------------------------------------
+// --- Remember where we were, per book --------------------------------------------
+function rememberPosition(): void {
+  if (!currentDoc || !fingerprint) return
+  saveBookState(fingerprint, {
+    page: viewer.currentPageNumber,
+    scale: viewer.currentScaleValue,
+    spread: viewer.spreadMode,
+    ruler: ruler.position ?? undefined
+  })
+}
+ruler.onMove = rememberPosition
+
 eventBus.on('pagesinit', () => {
-  viewer.currentScaleValue = 'page-width' // start at "fit width"
+  const saved = restoreOnInit
+  restoreOnInit = null
+  viewer.spreadMode = saved?.spread ?? 0
+  spreadSelect.value = String(viewer.spreadMode)
+  viewer.currentScaleValue = saved?.scale ?? 'page-width'
+  if (saved?.page) viewer.currentPageNumber = saved.page
+
+  if (settings.enabled) {
+    if (saved?.ruler) ruler.goTo(saved.ruler)
+    else ruler.placeAtView()
+  }
 })
 
+// --- Viewer events -> toolbar ------------------------------------------------
 eventBus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => {
   pageInput.value = String(pageNumber)
+  rememberPosition()
 })
 
 eventBus.on('scalechanging', ({ scale, presetValue }: { scale: number; presetValue?: string }) => {
@@ -101,7 +137,10 @@ eventBus.on('scalechanging', ({ scale, presetValue }: { scale: number; presetVal
     zoomCustom.hidden = false
     zoomSelect.value = 'custom'
   }
+  ruler.afterLayoutChange()
+  rememberPosition()
 })
+eventBus.on('spreadmodechanged', () => ruler.afterLayoutChange())
 
 // --- Toolbar -> viewer ---------------------------------------------------------
 $('open').addEventListener('click', () => window.readbuddy.showOpenDialog())
@@ -119,13 +158,120 @@ zoomSelect.addEventListener('change', () => {
 $('zoom-in').addEventListener('click', () => viewer.increaseScale())
 $('zoom-out').addEventListener('click', () => viewer.decreaseScale())
 
+spreadSelect.addEventListener('change', () => {
+  viewer.spreadMode = Number(spreadSelect.value)
+  // Re-apply the zoom preset so "Fit width" now fits two pages.
+  viewer.currentScaleValue = viewer.currentScaleValue
+  rememberPosition()
+  spreadSelect.blur() // give the keyboard back to reading
+})
+
+// --- Reading ruler ---------------------------------------------------------------
+function updateSettings(patch: Partial<RulerSettings>): void {
+  const wasEnabled = settings.enabled
+  settings = { ...settings, ...patch }
+  saveRulerSettings(settings)
+  ruler.applySettings(settings)
+  syncRulerUi()
+  if (settings.enabled && !wasEnabled && currentDoc) ruler.placeAtView()
+}
+
+function syncRulerUi(): void {
+  rulerToggle.setAttribute('aria-pressed', String(settings.enabled))
+  const select = (groupId: string, value: string): void => {
+    for (const b of $(groupId).querySelectorAll<HTMLButtonElement>('button')) {
+      b.setAttribute('aria-pressed', String(b.dataset.value === value))
+    }
+  }
+  select('ruler-style', settings.style)
+  select('ruler-lines', String(settings.lines))
+  select('ruler-color', settings.color)
+  select('ruler-follow', settings.follow)
+  $<HTMLInputElement>('ruler-strength').value = String(settings.strength)
+  $<HTMLInputElement>('ruler-anchor').value = String(settings.anchor)
+  $('ruler-color-row').hidden = settings.style !== 'underline' && settings.style !== 'tint'
+  $('ruler-anchor-row').hidden = settings.follow !== 'fixed'
+}
+syncRulerUi()
+
+rulerToggle.addEventListener('click', () => updateSettings({ enabled: !settings.enabled }))
+
+function setPanelOpen(open: boolean): void {
+  rulerPanel.hidden = !open
+  rulerMenu.setAttribute('aria-expanded', String(open))
+}
+rulerMenu.addEventListener('click', () => setPanelOpen(rulerPanel.hidden !== false))
+document.addEventListener('pointerdown', (e) => {
+  const t = e.target as Node
+  if (!rulerPanel.hidden && !rulerPanel.contains(t) && !rulerMenu.contains(t)) setPanelOpen(false)
+})
+
+// Segmented buttons: one handler per group, reading the button's data-value.
+const onPick = (groupId: string, apply: (value: string) => void): void => {
+  $(groupId).addEventListener('click', (e) => {
+    const value = (e.target as HTMLElement).closest('button')?.dataset.value
+    if (value) apply(value)
+  })
+}
+onPick('ruler-style', (v) => updateSettings({ style: v as RulerSettings['style'], enabled: true }))
+onPick('ruler-lines', (v) => updateSettings({ lines: Number(v) as RulerSettings['lines'] }))
+onPick('ruler-color', (v) => updateSettings({ color: v }))
+onPick('ruler-follow', (v) => updateSettings({ follow: v as RulerSettings['follow'] }))
+$<HTMLInputElement>('ruler-strength').addEventListener('input', (e) =>
+  updateSettings({ strength: Number((e.target as HTMLInputElement).value) })
+)
+$<HTMLInputElement>('ruler-anchor').addEventListener('input', (e) =>
+  updateSettings({ anchor: Number((e.target as HTMLInputElement).value) })
+)
+
+// Click on a line to move the ruler there (but not when selecting text or clicking a link).
+container.addEventListener('click', (e) => {
+  if (!settings.enabled || e.detail !== 1) return
+  if (!window.getSelection()?.isCollapsed) return
+  const target = e.target as HTMLElement
+  if (target.closest('a, .annotationLayer section')) return
+  const page = target.closest<HTMLElement>('.page')?.dataset.pageNumber
+  if (page) ruler.placeAtPoint(e.clientX, e.clientY, Number(page))
+})
+
+// --- Keyboard ------------------------------------------------------------------------
 document.addEventListener('keydown', (e) => {
-  if (!currentDoc || !(e.metaKey || e.ctrlKey)) return
-  if (e.key === '=' || e.key === '+') viewer.increaseScale()
-  else if (e.key === '-') viewer.decreaseScale()
-  else if (e.key === '0') viewer.currentScaleValue = 'page-width'
-  else return
-  e.preventDefault()
+  if (!currentDoc) return
+
+  // Zoom: Cmd/Ctrl + = - 0
+  if (e.metaKey || e.ctrlKey) {
+    if (e.key === '=' || e.key === '+') viewer.increaseScale()
+    else if (e.key === '-') viewer.decreaseScale()
+    else if (e.key === '0') viewer.currentScaleValue = 'page-width'
+    else return
+    e.preventDefault()
+    return
+  }
+
+  // Don't steal keys while typing in the page box or using a control.
+  const t = e.target as HTMLElement
+  if (t.matches('input, select, textarea') || e.altKey) return
+
+  if (e.key === 'Escape' && !rulerPanel.hidden) {
+    setPanelOpen(false)
+    return
+  }
+  if (e.key === 'r' || e.key === 'R') {
+    updateSettings({ enabled: !settings.enabled })
+    e.preventDefault()
+    return
+  }
+  if (!settings.enabled) return
+
+  const key = e.key
+  let handled = true
+  if ((key === 'ArrowDown' && e.shiftKey) || key === ']' || key === '}') ruler.nextParagraph()
+  else if ((key === 'ArrowUp' && e.shiftKey) || key === '[' || key === '{') ruler.prevParagraph()
+  else if (key === 'ArrowDown' || key === 'j') ruler.next()
+  else if (key === 'ArrowUp' || key === 'k') ruler.prev()
+  else if (key === '1' || key === '2' || key === '3') updateSettings({ lines: Number(key) as 1 | 2 | 3 })
+  else handled = false
+  if (handled) e.preventDefault()
 })
 
 // --- Errors ------------------------------------------------------------------

@@ -39,7 +39,77 @@
         </select>
         <button id="zoom-in" title="Zoom in (⌘+ / Ctrl++)">+</button>
       </div>
+
+      <div class="group" id="reader-controls" hidden>
+        <select id="spread" aria-label="Page layout" title="Two-page spreads, like an open book. Try both two-page options: the right one puts wide margins on the outside.">
+          <option value="0">Single page</option>
+          <option value="1">Two pages</option>
+          <option value="2">Two pages, cover alone</option>
+        </select>
+        <div class="split">
+          <button id="ruler-toggle" aria-pressed="false" title="Reading ruler (R)">Ruler</button>
+          <button id="ruler-menu" aria-expanded="false" aria-controls="ruler-panel" title="Ruler settings">▾</button>
+        </div>
+      </div>
     </header>
+
+    <section id="ruler-panel" class="panel" hidden aria-label="Reading ruler settings">
+      <div class="panel-row">
+        <span class="label">Style</span>
+        <div class="segmented" id="ruler-style">
+          <button data-value="spotlight" title="Dims everything except the line you're on">Spotlight</button>
+          <button data-value="paper" title="Covers the text below, like a sheet of paper">Paper</button>
+          <button data-value="underline" title="A colored line under the text">Underline</button>
+          <button data-value="tint" title="A colored band over the line">Tint</button>
+        </div>
+      </div>
+
+      <div class="panel-row">
+        <span class="label">Lines</span>
+        <div class="segmented" id="ruler-lines">
+          <button data-value="1">1</button>
+          <button data-value="2">2</button>
+          <button data-value="3">3</button>
+        </div>
+      </div>
+
+      <div class="panel-row">
+        <label class="label" for="ruler-strength">Strength</label>
+        <input id="ruler-strength" type="range" min="10" max="90" step="5" />
+      </div>
+
+      <div class="panel-row" id="ruler-color-row">
+        <span class="label">Color</span>
+        <div class="swatches" id="ruler-color">
+          <button data-value="#ffd54a" style="--swatch: #ffd54a" aria-label="Yellow"></button>
+          <button data-value="#6ab0ff" style="--swatch: #6ab0ff" aria-label="Blue"></button>
+          <button data-value="#7ed68a" style="--swatch: #7ed68a" aria-label="Green"></button>
+          <button data-value="#ff8fb1" style="--swatch: #ff8fb1" aria-label="Pink"></button>
+          <button data-value="#c9a0ff" style="--swatch: #c9a0ff" aria-label="Purple"></button>
+        </div>
+      </div>
+
+      <div class="panel-row">
+        <span class="label">Scrolling</span>
+        <div class="segmented" id="ruler-follow">
+          <button data-value="fixed" title="The line stays at the same height; the page moves under it">Line stays put</button>
+          <button data-value="edges" title="The ruler moves down the screen; the page scrolls near the edges">At edges</button>
+        </div>
+      </div>
+
+      <div class="panel-row" id="ruler-anchor-row">
+        <label class="label" for="ruler-anchor">Line height on screen</label>
+        <input id="ruler-anchor" type="range" min="15" max="60" step="5" />
+      </div>
+
+      <dl class="shortcuts">
+        <dt><kbd>R</kbd></dt><dd>Ruler on / off</dd>
+        <dt><kbd>↓</kbd> <kbd>↑</kbd> or <kbd>J</kbd> <kbd>K</kbd></dt><dd>Next / previous line</dd>
+        <dt><kbd>Shift</kbd>+<kbd>↓</kbd> <kbd>↑</kbd> or <kbd>]</kbd> <kbd>[</kbd></dt><dd>Next / previous paragraph</dd>
+        <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Lines shown at once</dd>
+        <dt>Click</dt><dd>Move the ruler to a line</dd>
+      </dl>
+    </section>
 
     <!-- PDF.js requires this exact structure: an absolutely positioned scroll
          container holding a div with class "pdfViewer". -->
