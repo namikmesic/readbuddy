@@ -44,8 +44,10 @@ export const DEFAULT_RULER: RulerSettings = {
   style: 'spotlight',
   step: 'sentence',
   lines: 1,
-  strength: 40,
-  blur: 6,
+  // Let the blur hide the surrounding text and keep the tint light: the page's
+  // shape stays visible for orientation, without a tiring brightness jump.
+  strength: 30,
+  blur: 7,
   follow: 'fixed',
   anchor: 35
 }

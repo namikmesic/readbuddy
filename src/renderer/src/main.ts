@@ -11,7 +11,7 @@ import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/
 import 'pdfjs-dist/web/pdf_viewer.css'
 import './styles.css'
 import type { OpenedBook } from '../../shared/api'
-import { ReadingRuler, type RulerSettings } from './ruler/ruler'
+import { DEFAULT_RULER, ReadingRuler, type RulerSettings } from './ruler/ruler'
 import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
 import { presetScale, typicalPageSize, type PageSize } from './zoom'
 
@@ -253,6 +253,8 @@ onPick('ruler-follow', (v) => updateSettings({ follow: v as RulerSettings['follo
 $<HTMLInputElement>('ruler-strength').addEventListener('input', (e) =>
   updateSettings({ strength: Number((e.target as HTMLInputElement).value) })
 )
+// Reset everything except on/off.
+$('ruler-reset').addEventListener('click', () => updateSettings({ ...DEFAULT_RULER, enabled: settings.enabled }))
 $<HTMLInputElement>('ruler-blur').addEventListener('input', (e) =>
   updateSettings({ blur: Number((e.target as HTMLInputElement).value) })
 )
