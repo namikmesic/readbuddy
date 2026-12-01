@@ -210,21 +210,21 @@ kbd {
   backdrop-filter: var(--glass-filter);
 }
 
-/* Spotlight: frosted everywhere except a soft-edged window. Two gradient masks,
-   added together: "outside the window's rows" + "outside the window's columns".
-   The fades run inward from the window edge (--fy / --fx). */
-.ruler-veil.spotlight {
-  mask-image:
-    linear-gradient(to bottom, #000 var(--y0), transparent calc(var(--y0) + var(--fy)),
-      transparent calc(var(--y1) - var(--fy)), #000 var(--y1)),
-    linear-gradient(to right, #000 var(--x0), transparent calc(var(--x0) + var(--fx)),
-      transparent calc(var(--x1) - var(--fx)), #000 var(--x1));
-}
-/* Paper: frosted only below the window, like a sheet held under the sentence. */
-.ruler-veil.paper {
+/* The paper: frosted from the paper edge (--y1) downwards. */
+.ruler-veil {
   mask-image: linear-gradient(to bottom, transparent calc(var(--y1) - var(--fy)), #000 var(--y1));
 }
 
+/* A thin soft line along the paper's top, so it reads as one sheet. */
+.ruler-layer > .ruler-edge {
+  height: 1px;
+  background: rgba(0, 0, 0, 0.14);
+  backdrop-filter: none;
+  box-shadow: 0 -1px 6px rgba(0, 0, 0, 0.12), 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+@media (prefers-color-scheme: dark) {
+  .ruler-layer > .ruler-edge { background: rgba(255, 255, 255, 0.14); }
+}
 
 :root { --paper-rgb: 246, 243, 236; }
 @media (prefers-color-scheme: dark) {

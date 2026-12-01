@@ -1,55 +1,47 @@
-// The reading ruler: a "piece of paper under the line", but one that knows
-// where the lines and sentences actually are.
+// The reading ruler: a sheet of paper under what you're reading, except it
+// knows where the lines, sentences and paragraphs actually are.
 //
 // How it's drawn. A transparent layer sits on top of the PDF.js pages inside the
 // scroll container, so it scrolls with the pages for free (pointer-events: none
 // lets clicks and text selection pass through). Inside it:
 //
-//   veil     a frosted sheet (tint + backdrop blur) with a soft-edged window cut
-//            out of it by a CSS mask. The window edges are CSS variables
-//            (--y0 --y1 --x0 --x1) that our animation updates every frame.
+//   veil   the "paper": a frosted sheet (tint + backdrop blur) covering everything
+//          below the current line / sentence / paragraph. A CSS mask starts it at
+//          the paper edge (--y1), which our animation updates every frame.
+//   edge   a thin soft line along the top of the paper, so the sheet reads as one.
 //
-// The window always shows whole lines: from the line where the sentence starts to
-// the line where it ends. Neighbouring sentences sharing those lines show too; the
-// next step simply moves on to the next sentence's lines.
-//
+// The paper always spans whole lines: it starts under the last line of the current
+// unit, even if the next sentence begins on that line.
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { extractLines, type PageLines } from './lines'
 import { buildUnits, type StepMode, type Unit } from './units'
 
-export type RulerStyle = 'spotlight' | 'paper'
-
 export interface RulerSettings {
   enabled: boolean
-  style: RulerStyle
-  /** Step through sentences or lines. */
+  /** Move the paper by a line, a sentence or a paragraph. */
   step: StepMode
-  /** Line mode: how many lines the window shows at once. */
-  lines: 1 | 2 | 3
-  /** 10–90: how strongly the rest of the page is tinted. */
+  /** 10–90: how opaque the paper is. */
   strength: number
-  /** 0–20 px: frosted-glass blur of the rest of the page. */
+  /** 0–20 px: frosted-glass blur of the text under the paper. */
   blur: number
-  /** 'fixed': the reading position stays at the same height on screen and the
-   *  page moves under it. 'edges': only scroll when it nears the edge. */
+  /** 'fixed': the paper edge stays at one height on screen and the book slides
+   *  up underneath. 'edges': the paper moves down; the book scrolls near the edge. */
   follow: 'fixed' | 'edges'
-  /** Where the middle of the reading window sits on screen, % from the top
-   *  (30–70; 50 = centered). Named `focusAt` so older saved values don't apply. */
-  focusAt: number
+  /** Where the paper edge sits on screen, % from the top (30–85). */
+  edgeAt: number
 }
 
 export const DEFAULT_RULER: RulerSettings = {
   enabled: false,
-  style: 'spotlight',
   step: 'sentence',
-  lines: 1,
-  // Let the blur hide the surrounding text and keep the tint light: the page's
-  // shape stays visible for orientation, without a tiring brightness jump.
-  strength: 30,
-  blur: 7,
+  // Opaque enough to clearly read as a sheet; the blur makes the text under it
+  // unreadable while the page's shape still shows through.
+  strength: 45,
+  blur: 8,
   follow: 'fixed',
-  focusAt: 50
+  // Slightly below center: the text you're reading sits just above the edge.
+  edgeAt: 60
 }
 
 /** A saved reading position: a line, and where on it (sentences can start mid-line). */
@@ -59,7 +51,7 @@ export interface RulerPosition {
   x?: number
 }
 
-/** Internal pointer: a unit (sentence or line) on a page. */
+/** Internal pointer: a unit (line, sentence or paragraph) on a page. */
 interface Cursor {
   page: number
   unit: number
@@ -98,6 +90,7 @@ export class ReadingRuler {
 
   private readonly layer = document.createElement('div')
   private readonly veil = document.createElement('div')
+  private readonly edge = document.createElement('div')
 
   /** Called whenever the ruler moves (for saving the reading position). */
   onMove: (pos: RulerPosition) => void = () => {}
@@ -112,7 +105,8 @@ export class ReadingRuler {
   ) {
     this.layer.className = 'ruler-layer'
     this.veil.className = 'ruler-veil'
-    this.layer.append(this.veil)
+    this.edge.className = 'ruler-edge'
+    this.layer.append(this.veil, this.edge)
     this.layer.hidden = true
     container.append(this.layer)
 
@@ -164,15 +158,15 @@ export class ReadingRuler {
     const prev = this.settings
     const saved = this.position
     this.settings = { ...settings }
-    // Switched sentence <-> line: keep the same spot in the text.
+    // Switched line / sentence / paragraph: keep the same spot in the text.
     if (saved && prev.step !== settings.step) {
       const units = this.unitsSync(saved.page)
       if (units) this.cur = { page: saved.page, unit: this.findUnit(units, saved.index, saved.x) }
     }
     this.draw(true)
     // Position or scrolling mode changed: move the reading spot there right away.
-    if (settings.focusAt !== prev.focusAt || settings.follow !== prev.follow || settings.step !== prev.step) {
-      if (settings.enabled && this.cur) this.scrollIntoView(this.cur, settings.focusAt !== prev.focusAt)
+    if (settings.edgeAt !== prev.edgeAt || settings.follow !== prev.follow || settings.step !== prev.step) {
+      if (settings.enabled && this.cur) this.scrollIntoView(this.cur, settings.edgeAt !== prev.edgeAt)
     }
   }
 
@@ -338,22 +332,10 @@ export class ReadingRuler {
     return after >= 0 ? after : Math.max(0, units.length - 1)
   }
 
-  /** The units shown together: one sentence, or N lines of the same block. */
+  /** The current unit (as a list, for the geometry code). */
   private group(cur: Cursor): Unit[] {
-    const units = this.unitsSync(cur.page)
-    const pl = this.resolved.get(cur.page)
-    const first = units?.[cur.unit]
-    if (!units || !pl || !first) return []
-    const out = [first]
-    if (this.settings.step === 'line') {
-      const block = pl.lines[first.rows[0].line].block
-      for (let i = 1; i < this.settings.lines; i++) {
-        const u = units[cur.unit + i]
-        if (!u || pl.lines[u.rows[0].line].block !== block) break
-        out.push(u)
-      }
-    }
-    return out
+    const unit = this.unitsSync(cur.page)?.[cur.unit]
+    return unit && this.resolved.has(cur.page) ? [unit] : []
   }
 
   private async step(dir: 1 | -1, paragraph: boolean): Promise<void> {
@@ -367,12 +349,10 @@ export class ReadingRuler {
 
     let { page, unit } = this.cur
     let units = await this.unitsOf(page)
-    // A window of N lines advances by N lines, like moving the paper down.
-    let remaining = paragraph ? Infinity : this.settings.step === 'line' ? this.settings.lines : 1
-    // Sentences show whole lines, so a short sentence on the very same line(s)
-    // would look like no movement at all: skip those.
-    const linesOf = (u: Unit): string => `${u.rows[0].line}-${u.rows[u.rows.length - 1].line}`
-    const shown = `${page}:${linesOf(units[unit])}`
+    // The paper sits under the unit's last line. A short sentence ending on that
+    // same line wouldn't move the paper at all, so skip those.
+    const edgeLine = (u: Unit): number => u.rows[u.rows.length - 1].line
+    const shown = `${page}:${edgeLine(units[unit])}`
 
     for (let guard = 0; guard < 10000; guard++) {
       unit += dir
@@ -386,9 +366,7 @@ export class ReadingRuler {
         // Forward: the next paragraph start. Backward: the start of the current
         // paragraph, or of the previous one if we're already at a start.
         if (units[unit].paraStart) break
-      } else if (`${page}:${linesOf(units[unit])}` === shown) {
-        continue // same lines as now: nothing would visibly change
-      } else if (--remaining <= 0) {
+      } else if (`${page}:${edgeLine(units[unit])}` !== shown) {
         break
       }
     }
@@ -485,7 +463,7 @@ export class ReadingRuler {
 
   /** Redraw at the current position. `animate`: glide there (else jump). */
   private draw(animate: boolean): void {
-    const { style, strength, blur } = this.settings
+    const { strength, blur } = this.settings
     const g = this.settings.enabled && this.doc && this.cur ? this.geometry(this.cur) : null
     this.layer.hidden = !g
     if (!g) {
@@ -503,16 +481,10 @@ export class ReadingRuler {
 
     // Look: tint strength + frosted blur, set as CSS variables.
     const s = strength / 100
-    const tint =
-      style === 'paper' ? `rgba(var(--paper-rgb), ${0.45 + s * 0.55})` : `rgba(14, 14, 18, ${0.04 + s * 0.76})`
-    this.layer.style.setProperty('--glass-bg', tint)
+    this.layer.style.setProperty('--glass-bg', `rgba(var(--paper-rgb), ${0.35 + s * 0.65})`)
     this.layer.style.setProperty('--glass-filter', blur > 0 ? `blur(${blur}px) saturate(1.35)` : 'none')
-    // Soft edges. Vertically the fade stays inside the window's own padding, so the
-    // neighbouring lines are fully covered; sideways there's only margin, so it can be wider.
+    // Soft paper edge, fading in within the line's own padding.
     this.layer.style.setProperty('--fy', `${Math.max(2, g.size * 0.22)}px`)
-    this.layer.style.setProperty('--fx', `${Math.max(4, g.size * 0.55)}px`)
-    this.veil.classList.toggle('paper', style === 'paper')
-    this.veil.classList.toggle('spotlight', style === 'spotlight')
 
     if (animate && this.win && !reducedMotion()) {
       const anim = this.rebaseAnimation()
@@ -546,13 +518,12 @@ export class ReadingRuler {
     this.veil.style.height = `${bottom - top}px`
   }
 
-  /** Cut the window into the veil (its mask reads these variables). */
+  /** Move the paper edge (the veil's mask reads --y1). */
   private writeWindow(): void {
     if (!this.win || !this.band) return
-    this.veil.style.setProperty('--y0', `${this.win.top - this.band.top}px`)
     this.veil.style.setProperty('--y1', `${this.win.bottom - this.band.top}px`)
-    this.veil.style.setProperty('--x0', `${this.win.left}px`)
-    this.veil.style.setProperty('--x1', `${this.win.right}px`)
+    this.edge.style.transform = `translateY(${this.win.bottom}px)`
+    this.edge.style.width = `${this.layerSize.width}px`
   }
 
   /** Restart the clock from where everything is right now (for retargeting mid-move). */
@@ -610,11 +581,12 @@ export class ReadingRuler {
     const h = c.clientHeight
     const { hole, text } = g
 
-    // Put the middle of the window at the chosen height (50% = screen center).
+    // Put the paper edge at the chosen height. If the unit (a long paragraph) is
+    // taller than the space above the edge, keep its first line in view instead.
     let top: number | undefined
-    const focusTop = (hole.top + hole.bottom) / 2 - h * (this.settings.focusAt / 100)
-    if (this.settings.follow === 'fixed') top = focusTop
-    else if (hole.top < c.scrollTop + h * 0.12 || hole.bottom > c.scrollTop + h * 0.85) top = focusTop
+    const edgeTop = Math.min(hole.bottom - h * (this.settings.edgeAt / 100), hole.top - h * 0.06)
+    if (this.settings.follow === 'fixed') top = edgeTop
+    else if (hole.top < c.scrollTop + h * 0.06 || hole.bottom > c.scrollTop + h * 0.9) top = edgeTop
 
     let left: number | undefined
     if (text.left < c.scrollLeft || text.right > c.scrollLeft + c.clientWidth) left = Math.max(0, text.left)

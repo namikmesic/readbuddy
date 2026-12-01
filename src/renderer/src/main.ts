@@ -231,21 +231,18 @@ function updateSettings(patch: Partial<RulerSettings>): void {
 
 function syncRulerUi(): void {
   rulerToggle.setAttribute('aria-pressed', String(settings.enabled))
-  // Extra space after the last page, so the final lines can still reach the middle.
+  // Extra space after the last page, so the final lines can still reach the paper edge.
   document.body.classList.toggle('ruler-on', settings.enabled)
   const select = (groupId: string, value: string): void => {
     for (const b of $(groupId).querySelectorAll<HTMLButtonElement>('button')) {
       b.setAttribute('aria-pressed', String(b.dataset.value === value))
     }
   }
-  select('ruler-style', settings.style)
   select('ruler-step', settings.step)
-  select('ruler-lines', String(settings.lines))
   select('ruler-follow', settings.follow)
   $<HTMLInputElement>('ruler-strength').value = String(settings.strength)
   $<HTMLInputElement>('ruler-blur').value = String(settings.blur)
-  $<HTMLInputElement>('ruler-anchor').value = String(settings.focusAt)
-  $('ruler-lines-row').hidden = settings.step !== 'line'
+  $<HTMLInputElement>('ruler-anchor').value = String(settings.edgeAt)
   $('ruler-anchor-row').hidden = settings.follow !== 'fixed'
 }
 syncRulerUi()
@@ -269,9 +266,7 @@ const onPick = (groupId: string, apply: (value: string) => void): void => {
     if (value) apply(value)
   })
 }
-onPick('ruler-style', (v) => updateSettings({ style: v as RulerSettings['style'], enabled: true }))
 onPick('ruler-step', (v) => updateSettings({ step: v as RulerSettings['step'] }))
-onPick('ruler-lines', (v) => updateSettings({ lines: Number(v) as RulerSettings['lines'] }))
 onPick('ruler-follow', (v) => updateSettings({ follow: v as RulerSettings['follow'] }))
 $<HTMLInputElement>('ruler-strength').addEventListener('input', (e) =>
   updateSettings({ strength: Number((e.target as HTMLInputElement).value) })
@@ -282,7 +277,7 @@ $<HTMLInputElement>('ruler-blur').addEventListener('input', (e) =>
   updateSettings({ blur: Number((e.target as HTMLInputElement).value) })
 )
 $<HTMLInputElement>('ruler-anchor').addEventListener('input', (e) =>
-  updateSettings({ focusAt: Number((e.target as HTMLInputElement).value) })
+  updateSettings({ edgeAt: Number((e.target as HTMLInputElement).value) })
 )
 
 // Click on a line to move the ruler there (but not when selecting text or clicking a link).
@@ -330,8 +325,9 @@ document.addEventListener('keydown', (e) => {
   else if ((key === 'ArrowUp' && e.shiftKey) || key === '[' || key === '{') ruler.prevParagraph()
   else if (key === 'ArrowDown' || key === 'j') ruler.next()
   else if (key === 'ArrowUp' || key === 'k') ruler.prev()
-  else if (key === 's' || key === 'S') updateSettings({ step: settings.step === 'sentence' ? 'line' : 'sentence' })
-  else if (key === '1' || key === '2' || key === '3') updateSettings({ lines: Number(key) as 1 | 2 | 3, step: 'line' })
+  else if (key === '1') updateSettings({ step: 'line' })
+  else if (key === '2') updateSettings({ step: 'sentence' })
+  else if (key === '3') updateSettings({ step: 'paragraph' })
   else handled = false
   if (handled) e.preventDefault()
 })

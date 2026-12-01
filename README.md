@@ -50,23 +50,23 @@ npm start -- ~/books/some.pdf  # build, then open a file straight away
 
 ## Reading ruler
 
-A focus aid, like holding a sheet of paper under what you're reading, except it knows where the sentences are. Turn it on with **R** or the **Ruler** button; the **▾** next to it opens the settings.
+A sheet of frosted paper over everything below what you're reading, except it knows where the lines, sentences and paragraphs are. Turn it on with **R** or the **Ruler** button; the **▾** next to it opens the settings.
 
 | Key | Does |
 |---|---|
 | `R` | Ruler on / off |
-| `↓` `↑` or `J` `K` | Next / previous sentence (or line); crosses pages |
-| `Shift`+`↓` `↑` or `]` `[` | Next / previous paragraph |
-| `S` | Switch between sentence and line steps |
-| `1` `2` `3` | Line steps, showing 1, 2 or 3 lines |
-| Click | Move the ruler there |
+| `↓` `↑` or `J` `K` | Move the paper down / up (crosses pages) |
+| `1` `2` `3` | Move by line / sentence / paragraph |
+| `Shift`+`↓` `↑` or `]` `[` | Jump a whole paragraph |
+| Click | Move the paper to that spot |
 
-- **Styles:** **Spotlight** frosts everything except what you're reading; **Paper** frosts only what's below, like a sheet held under the sentence.
-- **Strength** (tint) and **Blur** (frosted glass) are separate sliders.
-- **Scrolling:** "Stays put" keeps your reading spot at one height on screen while the page glides under it (the window and the scroll share one easing curve, so they move as one); "At edges" moves the window down the screen.
+- **Paper strength** (how opaque) and **Blur** (frosted glass) are separate sliders.
+- **Scrolling:** "Paper stays put" keeps the paper edge at one height on screen while the book slides up underneath (both run on one animation clock, so the edge doesn't wobble); "Paper moves" moves the paper down the screen instead. A long paragraph that doesn't fit above the edge keeps its first line in view.
+- The paper always spans whole lines: it starts under the last line of the current sentence, even if the next sentence starts on that line. A sentence that wouldn't move the paper (it ends on the same line) is skipped.
+- If the paper is off-screen, a **Back to reading position** button appears.
 - Settings, plus page, zoom, layout and reading position per book, are remembered.
 
-Sentences come from `Intl.Segmenter` (the browser's built-in sentence splitter), with fixes for abbreviations like "e.g." and tiny fragments; code listings go line by line. The window always shows whole lines, from the line where a sentence starts to the line where it ends; a short sentence on the very same lines is skipped, since nothing would visibly change.
+Sentences come from `Intl.Segmenter` (the browser's built-in sentence splitter), with fixes for abbreviations like "e.g." and tiny fragments; code listings go line by line.
 
 How it finds lines: PDFs don't contain lines, only text fragments at coordinates. `src/renderer/src/ruler/lines.ts` rebuilds them from geometry: it groups fragments by height, detects column gutters, orders lines column by column, and marks paragraph starts by indentation, spacing or a short previous line.
 

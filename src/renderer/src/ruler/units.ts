@@ -1,4 +1,4 @@
-// "Units" are what the ruler steps through: either single lines, or sentences.
+// "Units" are what the ruler steps through: lines, sentences or paragraphs.
 //
 // A sentence can start and end in the middle of a line, so a unit is a list of
 // rows: which line, and the x range on that line the unit covers.
@@ -9,7 +9,7 @@
 
 import { xAtOffset, type Line, type PageLines } from './lines'
 
-export type StepMode = 'sentence' | 'line'
+export type StepMode = 'line' | 'sentence' | 'paragraph'
 
 export interface UnitRow {
   line: number // index into PageLines.lines
@@ -46,6 +46,14 @@ export function buildUnits(pl: PageLines, mode: StepMode): Unit[] {
     if (!prev || l.paraStart || prev.block !== l.block) paragraphs.push([])
     paragraphs[paragraphs.length - 1].push(i)
   })
+
+  if (mode === 'paragraph') {
+    return paragraphs.map((para) => ({
+      rows: para.map((i) => ({ line: i, x0: lines[i].left, x1: lines[i].right })),
+      paraStart: true,
+      text: para.map((i) => lines[i].text).join(' ')
+    }))
+  }
 
   const units: Unit[] = []
   for (const para of paragraphs) {

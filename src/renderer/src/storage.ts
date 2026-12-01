@@ -12,7 +12,7 @@ export interface BookState {
   ruler?: RulerPosition
 }
 
-const SETTINGS_KEY = 'readbuddy.ruler.v1'
+const SETTINGS_KEY = 'readbuddy.ruler.v2'
 const bookKey = (fingerprint: string): string => `readbuddy.book.${fingerprint}`
 
 function read<T>(key: string): Partial<T> | null {
@@ -33,10 +33,14 @@ function write(key: string, value: unknown): void {
 }
 
 export function loadRulerSettings(): RulerSettings {
-  const saved = { ...DEFAULT_RULER, ...read<RulerSettings>(SETTINGS_KEY) }
-  // Styles that no longer exist (underline, tint) fall back to the default.
-  if (saved.style !== 'spotlight' && saved.style !== 'paper') saved.style = DEFAULT_RULER.style
-  if (saved.step !== 'sentence' && saved.step !== 'line') saved.step = DEFAULT_RULER.step
+  const raw = read<RulerSettings>(SETTINGS_KEY) ?? {}
+  // Keep only what still exists: older versions had styles, line counts etc.
+  const saved: RulerSettings = { ...DEFAULT_RULER }
+  if (typeof raw.enabled === 'boolean') saved.enabled = raw.enabled
+  if (raw.step === 'line' || raw.step === 'sentence' || raw.step === 'paragraph') saved.step = raw.step
+  if (raw.follow === 'fixed' || raw.follow === 'edges') saved.follow = raw.follow
+  if (typeof raw.edgeAt === 'number') saved.edgeAt = raw.edgeAt
+  // Strength/blur were tuned for the old spotlight; start the paper from its own defaults.
   return saved
 }
 
