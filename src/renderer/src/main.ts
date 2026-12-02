@@ -12,6 +12,7 @@ import 'pdfjs-dist/web/pdf_viewer.css'
 import './styles.css'
 import type { OpenedBook, Theme } from '../../shared/api'
 import { anchorFromSelection, HighlightLayer } from './ai/highlights'
+import { fillIcons } from './icons'
 import { AiPanel, type QuickAction } from './ai/panel'
 import { DEFAULT_RULER, ReadingRuler, type RulerSettings } from './ruler/ruler'
 import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
@@ -20,6 +21,8 @@ import { presetScale, typicalPageSize, type PageSize } from './zoom'
 // Theme first, before anything paints (the backend passes the saved one in the URL).
 const initialTheme = new URLSearchParams(location.search).get('theme')
 if (initialTheme === 'light' || initialTheme === 'dark') document.documentElement.dataset.theme = initialTheme
+
+fillIcons()
 
 // Parsing happens in a Web Worker (a background thread), so big books don't freeze the UI.
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -33,7 +36,6 @@ const viewerEl = $<HTMLDivElement>('viewer')
 const pageInput = $<HTMLInputElement>('page-number')
 const zoomSelect = $<HTMLSelectElement>('zoom')
 const zoomCustom = $<HTMLOptionElement>('zoom-custom')
-const spreadSelect = $<HTMLSelectElement>('spread')
 const rulerToggle = $<HTMLButtonElement>('ruler-toggle')
 const rulerMenu = $<HTMLButtonElement>('ruler-menu')
 const rulerPanel = $<HTMLElement>('ruler-panel')
@@ -100,6 +102,7 @@ async function openBook(book: OpenedBook): Promise<void> {
     $('page-count').textContent = `/ ${doc.numPages}`
     pageInput.max = String(doc.numPages)
     for (const id of ['page-controls', 'zoom-controls', 'reader-controls']) $(id).hidden = false
+    for (const d of document.querySelectorAll<HTMLElement>('#toolbar .divider')) d.hidden = false
     $('empty').hidden = true
   } catch (err) {
     const name = (err as { name?: string }).name
@@ -140,7 +143,7 @@ let restoring = false
 eventBus.on('pagesinit', () => {
   const saved = restoreOnInit
   viewer.spreadMode = saved?.spread ?? 0
-  spreadSelect.value = String(viewer.spreadMode)
+  syncDisplayUi()
   applyZoom(saved?.scale ?? 'page-width')
   restoring = true
 })
@@ -226,12 +229,71 @@ zoomSelect.addEventListener('change', () => {
 $('zoom-in').addEventListener('click', () => zoomBy(1))
 $('zoom-out').addEventListener('click', () => zoomBy(-1))
 
-spreadSelect.addEventListener('change', () => {
-  viewer.spreadMode = Number(spreadSelect.value)
+// --- Display popover: page layout + appearance ------------------------------------------
+function setLayout(mode: number): void {
+  viewer.spreadMode = mode
   // Re-apply the zoom preset so "Fit width" now fits two pages.
   applyZoom(zoomMode === 'custom' ? String(viewer.currentScale) : zoomMode)
   rememberPosition()
-  spreadSelect.blur() // give the keyboard back to reading
+  syncDisplayUi()
+}
+
+let theme: Theme = 'system'
+function showTheme(t: Theme): void {
+  theme = t
+  // 'system' = no attribute: the page follows the OS through color-scheme.
+  if (t === 'system') delete document.documentElement.dataset.theme
+  else document.documentElement.dataset.theme = t
+  syncDisplayUi()
+}
+window.readbuddy.theme.onChange(showTheme)
+void window.readbuddy.theme.get().then(showTheme)
+
+function syncDisplayUi(): void {
+  for (const b of $('layout-choice').querySelectorAll<HTMLButtonElement>('button')) {
+    b.setAttribute('aria-pressed', String(Number(b.dataset.value) === viewer.spreadMode))
+  }
+  for (const b of $('theme-choice').querySelectorAll<HTMLButtonElement>('button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.value === theme))
+  }
+}
+$('layout-choice').addEventListener('click', (e) => {
+  const v = (e.target as HTMLElement).closest('button')?.dataset.value
+  if (v !== undefined) setLayout(Number(v))
+})
+$('theme-choice').addEventListener('click', (e) => {
+  const v = (e.target as HTMLElement).closest('button')?.dataset.value as Theme | undefined
+  if (v) void window.readbuddy.theme.set(v)
+})
+
+// --- Popovers (display options, ruler settings) -------------------------------------------
+// One open at a time, anchored under its toolbar button; click outside or Esc closes it.
+const popovers = [
+  { panel: $<HTMLElement>('display-panel'), button: $<HTMLButtonElement>('display-menu') },
+  { panel: rulerPanel, button: rulerMenu }
+]
+function closePopovers(): void {
+  for (const p of popovers) {
+    p.panel.hidden = true
+    p.button.setAttribute('aria-expanded', 'false')
+  }
+}
+function togglePopover(which: (typeof popovers)[number]): void {
+  const wasOpen = !which.panel.hidden
+  closePopovers()
+  if (wasOpen) return
+  which.panel.hidden = false
+  which.button.setAttribute('aria-expanded', 'true')
+  const b = which.button.getBoundingClientRect()
+  const w = which.panel.offsetWidth
+  which.panel.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, b.right - w))}px`
+  which.panel.style.top = `${b.bottom + 6}px`
+}
+for (const p of popovers) p.button.addEventListener('click', () => togglePopover(p))
+document.addEventListener('pointerdown', (e) => {
+  const t = e.target as Node
+  if (popovers.some((p) => p.panel.contains(t) || p.button.contains(t))) return
+  closePopovers()
 })
 
 // --- Reading ruler ---------------------------------------------------------------
@@ -263,15 +325,6 @@ syncRulerUi()
 
 rulerToggle.addEventListener('click', () => updateSettings({ enabled: !settings.enabled }))
 
-function setPanelOpen(open: boolean): void {
-  rulerPanel.hidden = !open
-  rulerMenu.setAttribute('aria-expanded', String(open))
-}
-rulerMenu.addEventListener('click', () => setPanelOpen(rulerPanel.hidden !== false))
-document.addEventListener('pointerdown', (e) => {
-  const t = e.target as Node
-  if (!rulerPanel.hidden && !rulerPanel.contains(t) && !rulerMenu.contains(t)) setPanelOpen(false)
-})
 
 // Segmented buttons: one handler per group, reading the button's data-value.
 const onPick = (groupId: string, apply: (value: string) => void): void => {
@@ -314,6 +367,9 @@ aiPanel.onOpenChange = (open) => {
   aiToggle.setAttribute('aria-pressed', String(open))
 }
 aiToggle.addEventListener('click', () => aiPanel.setOpen(!aiPanel.isOpen))
+window.readbuddy.onCommand((command) => {
+  if (command === 'ai-settings') aiPanel.openKeyDialog()
+})
 
 // A small "Explain / Simpler / Analogy / Ask…" bar appears next to a text selection.
 const popover = $<HTMLDivElement>('ask-popover')
@@ -382,8 +438,8 @@ document.addEventListener('keydown', (e) => {
   const t = e.target
   if ((t instanceof Element && t.matches('input, select, textarea')) || e.altKey) return
 
-  if (e.key === 'Escape' && !rulerPanel.hidden) {
-    setPanelOpen(false)
+  if (e.key === 'Escape' && popovers.some((p) => !p.panel.hidden)) {
+    closePopovers()
     return
   }
   if (e.key === 'Escape' && !popover.hidden) {
@@ -415,27 +471,6 @@ document.addEventListener('keydown', (e) => {
   if (handled) e.preventDefault()
 })
 
-// --- Appearance ----------------------------------------------------------------------
-// The backend applies the theme (Electron's nativeTheme), so the page's light/dark
-// styles, scrollbars and dialogs all follow. This button cycles System → Light → Dark.
-const themeButton = $<HTMLButtonElement>('theme-toggle')
-const THEMES: Record<Theme, { icon: string; label: string; next: Theme }> = {
-  system: { icon: '◐', label: 'Appearance: match system', next: 'light' },
-  light: { icon: '☀︎', label: 'Appearance: light', next: 'dark' },
-  dark: { icon: '☾', label: 'Appearance: dark', next: 'system' }
-}
-let theme: Theme = 'system'
-function showTheme(t: Theme): void {
-  theme = t
-  // 'system' = no attribute: the page follows the OS through color-scheme.
-  if (t === 'system') delete document.documentElement.dataset.theme
-  else document.documentElement.dataset.theme = t
-  themeButton.textContent = THEMES[t].icon
-  themeButton.title = `${THEMES[t].label} (click to change)`
-}
-themeButton.addEventListener('click', () => void window.readbuddy.theme.set(THEMES[theme].next))
-window.readbuddy.theme.onChange(showTheme)
-void window.readbuddy.theme.get().then(showTheme)
 
 // --- Errors ------------------------------------------------------------------
 function showError(message: string): void {

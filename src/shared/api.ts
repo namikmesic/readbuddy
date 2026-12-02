@@ -77,6 +77,8 @@ export interface ReadBuddyApi {
   showOpenDialog(): Promise<void>
   /** Called whenever a book is opened (dialog, File menu, or command line). */
   onBookOpened(callback: (book: OpenedBook) => void): void
+  /** Menu commands the UI handles (e.g. 'ai-settings'). */
+  onCommand(callback: (command: string) => void): void
 
   ai: {
     /** Is an API key configured (saved in the app, or ANTHROPIC_API_KEY)? */
@@ -108,6 +110,7 @@ export const IPC = {
   showOpenDialog: 'book:show-open-dialog',
   bookOpened: 'book:opened',
   rendererReady: 'app:renderer-ready',
+  command: 'app:command',
   aiHasKey: 'ai:has-key',
   aiSetKey: 'ai:set-key',
   aiClearKey: 'ai:clear-key',

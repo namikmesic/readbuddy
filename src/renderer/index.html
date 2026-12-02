@@ -15,7 +15,7 @@
   </head>
   <body>
     <header id="toolbar">
-      <button id="open" title="Open PDF (⌘O / Ctrl+O)">Open…</button>
+      <button id="open" class="tool" data-icon="folder" title="Open PDF (⌘O)" aria-label="Open PDF"></button>
       <span id="title">ReadBuddy</span>
 
       <div class="group" id="page-controls" hidden>
@@ -23,8 +23,10 @@
         <span id="page-count"></span>
       </div>
 
+      <span class="divider" data-for="page-controls" hidden></span>
+
       <div class="group" id="zoom-controls" hidden>
-        <button id="zoom-out" title="Zoom out (⌘− / Ctrl+−)">−</button>
+        <button id="zoom-out" class="tool" data-icon="minus" title="Zoom out (⌘−)" aria-label="Zoom out"></button>
         <select id="zoom" aria-label="Zoom">
           <option value="page-width">Fit width</option>
           <option value="page-fit">Fit page</option>
@@ -37,24 +39,40 @@
           <option value="3">300%</option>
           <option value="custom" id="zoom-custom" hidden disabled></option>
         </select>
-        <button id="zoom-in" title="Zoom in (⌘+ / Ctrl++)">+</button>
+        <button id="zoom-in" class="tool" data-icon="plus" title="Zoom in (⌘+)" aria-label="Zoom in"></button>
       </div>
+
+      <span class="divider" data-for="zoom-controls" hidden></span>
 
       <div class="group" id="reader-controls" hidden>
-        <select id="spread" aria-label="Page layout" title="Two-page spreads, like an open book. Try both two-page options: the right one puts wide margins on the outside.">
-          <option value="0">Single page</option>
-          <option value="1">Two pages</option>
-          <option value="2">Two pages, cover alone</option>
-        </select>
-        <button id="ai-toggle" aria-pressed="false" title="AI panel (⌘J / Ctrl+J)">Ask AI</button>
+        <button id="display-menu" class="tool with-chevron" data-icon="book" aria-expanded="false" title="Page layout and appearance" aria-label="Page layout and appearance"></button>
         <div class="split">
-          <button id="ruler-toggle" aria-pressed="false" title="Reading ruler (R)">Ruler</button>
-          <button id="ruler-menu" aria-expanded="false" aria-controls="ruler-panel" title="Ruler settings">▾</button>
+          <button id="ruler-toggle" class="tool" data-icon="ruler" aria-pressed="false" title="Reading ruler (R)" aria-label="Reading ruler"></button>
+          <button id="ruler-menu" class="tool chevron" data-icon="chevron" aria-expanded="false" aria-controls="ruler-panel" title="Ruler settings" aria-label="Ruler settings"></button>
+        </div>
+        <button id="ai-toggle" class="tool" data-icon="sparkles" aria-pressed="false" title="Ask AI (⌘J)" aria-label="Ask AI"></button>
+      </div>
+    </header>
+
+    <!-- Page layout + appearance, behind the book icon. -->
+    <section id="display-panel" class="panel" hidden aria-label="Page layout and appearance">
+      <div class="panel-row">
+        <span class="label">Pages</span>
+        <div class="segmented" id="layout-choice">
+          <button data-value="0" title="One page at a time">Single</button>
+          <button data-value="1" title="Pages side by side: 1|2, 3|4…">Two pages</button>
+          <button data-value="2" title="Like a printed book: cover alone, then 2|3, 4|5… Try both two-page options: the right one puts wide margins on the outside.">Book</button>
         </div>
       </div>
-
-      <button id="theme-toggle" class="theme-toggle" title="Appearance" aria-label="Appearance">◐</button>
-    </header>
+      <div class="panel-row">
+        <span class="label">Appearance</span>
+        <div class="segmented" id="theme-choice">
+          <button data-value="system">System</button>
+          <button data-value="light">Light</button>
+          <button data-value="dark">Dark</button>
+        </div>
+      </div>
+    </section>
 
     <section id="ruler-panel" class="panel" hidden aria-label="Reading ruler settings">
       <div class="panel-row">
@@ -112,17 +130,14 @@
 
     <!-- AI side panel: one thread per passage you asked about. -->
     <aside id="ai-panel" hidden aria-label="Ask AI">
-      <header class="ai-head">
-        <strong>Ask AI</strong>
-        <span class="spacer"></span>
-        <button id="ai-settings" class="icon" title="AI settings (API key)" aria-label="AI settings">⚙</button>
-        <button id="ai-close" class="icon" title="Close (⌘J)" aria-label="Close">✕</button>
-      </header>
       <div id="ai-threads"></div>
       <div id="ai-empty">
-        <p>Select some text in the book, then pick <b>Explain</b>, <b>Simpler</b> or <b>Analogy</b>.</p>
+        <p>Select text in the book, then pick <b>Explain</b>, <b>Simpler</b> or <b>Analogy</b>.</p>
         <p>Or press <kbd>A</kbd> to ask about the text just above the ruler's paper.</p>
       </div>
+      <footer class="ai-foot">
+        <button id="ai-settings" class="link-button">API key…</button>
+      </footer>
     </aside>
 
     <!-- Appears next to a text selection. -->

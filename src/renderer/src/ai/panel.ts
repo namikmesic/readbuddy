@@ -5,6 +5,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { AiEvent, Anchor, BookThreads, ChatMessage, Thread } from '../../../shared/api'
 import { BookText } from './bookText'
 import type { HighlightLayer } from './highlights'
+import { icon } from '../icons'
 import { renderMarkdown } from './markdown'
 
 export type QuickAction = 'explain' | 'simpler' | 'analogy'
@@ -56,7 +57,6 @@ export class AiPanel {
     private readonly scrollToContentY: (y: number) => void
   ) {
     window.readbuddy.ai.onEvent((e) => this.onEvent(e))
-    $('ai-close').addEventListener('click', () => this.setOpen(false))
     $('ai-settings').addEventListener('click', () => this.openKeyDialog())
     this.setUpKeyDialog()
   }
@@ -224,6 +224,7 @@ export class AiPanel {
     if (!thread) this.chat = null
     // Chat mode widens the panel; the book makes room (and "fit width" re-fits).
     document.body.classList.toggle('ai-chat', Boolean(thread))
+    $('ai-panel').querySelector<HTMLElement>('.ai-foot')!.hidden = Boolean(thread)
     this.empty.hidden = Boolean(thread) || this.threads.length > 0
     this.highlights.setThreads(this.threads, this.active)
     if (thread) this.renderChat(thread)
@@ -293,8 +294,8 @@ export class AiPanel {
     const head = document.createElement('div')
     head.className = 'chat-head'
     const back = document.createElement('button')
-    back.className = 'icon'
-    back.textContent = '←'
+    back.className = 'tool'
+    back.append(icon('back'))
     back.title = 'All threads'
     back.setAttribute('aria-label', 'All threads')
     back.addEventListener('click', () => this.showList())
@@ -310,8 +311,8 @@ export class AiPanel {
     passage.append(page, quote)
     passage.addEventListener('click', () => this.jumpTo(thread))
     const del = document.createElement('button')
-    del.className = 'icon'
-    del.textContent = '🗑'
+    del.className = 'tool'
+    del.append(icon('trash'))
     del.title = 'Delete this thread'
     del.setAttribute('aria-label', 'Delete this thread')
     del.addEventListener('click', () => this.deleteThread(thread))

@@ -83,14 +83,39 @@ function pdfFromCommandLine(): string | undefined {
     .find((path) => existsSync(path))
 }
 
+/** Ask the UI to do something (from a menu item). */
+function sendCommand(command: string): void {
+  mainWindow?.webContents.send(IPC.command, command)
+}
+
 function buildMenu(): void {
   const isMac = process.platform === 'darwin'
   const template: Electron.MenuItemConstructorOptions[] = [
-    ...(isMac ? [{ role: 'appMenu' as const }] : []),
+    ...(isMac
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' as const },
+              { type: 'separator' as const },
+              { label: 'AI Settings…', click: () => sendCommand('ai-settings') },
+              { type: 'separator' as const },
+              { role: 'services' as const },
+              { type: 'separator' as const },
+              { role: 'hide' as const },
+              { role: 'hideOthers' as const },
+              { role: 'unhide' as const },
+              { type: 'separator' as const },
+              { role: 'quit' as const }
+            ]
+          }
+        ]
+      : []),
     {
       label: 'File',
       submenu: [
         { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => showOpenDialog() },
+        ...(isMac ? [] : [{ label: 'AI Settings…', click: () => sendCommand('ai-settings') }]),
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' }
       ]

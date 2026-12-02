@@ -46,12 +46,11 @@ npm start -- ~/books/some.pdf  # build, then open a file straight away
 - **Open:** button, ⌘O / Ctrl+O, or "Open With" on macOS
 - **Zoom:** ⌘+ / ⌘− (Ctrl on Windows/Linux), ⌘0 for fit width
 - **Select & copy text:** just drag; ⌘C copies
-- **Page layout:** single page or two-page spreads, like an open book (toolbar dropdown)
-- **Appearance:** match system / light / dark (◐ button at the right of the toolbar, or View → Appearance)
+- **Toolbar:** open │ page │ zoom │ display options (book icon: single page, two pages, or book-style spreads; system / light / dark appearance, also under View → Appearance), reading ruler, Ask AI (sparkle icon)
 
 ## Reading ruler
 
-A sheet of frosted glass over everything below what you're reading, except it knows where the lines, sentences and paragraphs are. Turn it on with **R** or the **Ruler** button; the **▾** next to it opens the settings.
+A sheet of frosted glass over everything below what you're reading, except it knows where the lines, sentences and paragraphs are. Turn it on with **R** or the ruler icon in the toolbar; the small **▾** next to it opens the settings.
 
 | Key | Does |
 |---|---|
@@ -73,9 +72,9 @@ How it finds lines: PDFs don't contain lines, only text fragments at coordinates
 
 ## Ask AI
 
-Select text in the book and a small bar appears: **Explain**, **Simpler**, **Analogy**, or **Ask…** your own question. Or press **A** to ask about the selection, or about the text just above the ruler's paper. Answers stream into a side panel (**Ask AI** button, ⌘J / Ctrl+J), one thread per passage, like comments in a shared document. The panel has two sizes: a **compact list** of all threads (default, so many fit), and a wider **chat view** of one thread (sized to the window, messages scroll, the input stays pinned at the bottom); **←** goes back to the list. Asked-about passages are highlighted in the book: click a highlight to open its thread, click a thread's quote to jump back to the passage. Threads are saved per book.
+Select text in the book and a small bar appears: **Explain**, **Simpler**, **Analogy**, or **Ask…** your own question. Or press **A** to ask about the selection, or about the text just above the ruler's paper. Answers stream into a side panel (sparkle icon, ⌘J / Ctrl+J), one thread per passage, like comments in a shared document. The panel has two sizes: a **compact list** of all threads (default, so many fit), and a wider **chat view** of one thread (sized to the window, messages scroll, the input stays pinned at the bottom); **←** goes back to the list. Asked-about passages are highlighted in the book: click a highlight to open its thread, click a thread's quote to jump back to the passage. Threads are saved per book.
 
-**Setup:** the first time you ask, ReadBuddy asks for an Anthropic API key (create one at console.anthropic.com; billing must be set up, a Claude.ai subscription doesn't include API access). It's checked with Anthropic, then stored encrypted with the system keychain (Electron `safeStorage`). Alternatively, set `ANTHROPIC_API_KEY` before starting the app.
+**Setup:** the first time you ask (or via ReadBuddy → AI Settings…), ReadBuddy asks for an Anthropic API key (create one at console.anthropic.com; billing must be set up, a Claude.ai subscription doesn't include API access). It's checked with Anthropic, then stored encrypted with the system keychain (Electron `safeStorage`). Alternatively, set `ANTHROPIC_API_KEY` before starting the app.
 
 **How it works:** the UI never sees the key. It sends the passage and question to the backend (`src/main/ai.ts`), which calls Claude Opus 5.5 with streaming and sends the answer back token by token. Each question includes the book title, the chapter (from the PDF's table of contents), and the text of the page before, the page of, and the page after the passage, so references like "it" or earlier definitions make sense. That context is prompt-cached, so follow-ups in a thread are cheaper and faster. A typical question costs about 3 cents.
 

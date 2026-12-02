@@ -1,0 +1,38 @@
+// A handful of simple line icons, drawn as SVG paths on a 24×24 grid.
+// They take the text colour (currentColor), so they work in light and dark.
+// In HTML: <button data-icon="folder"> — fillIcons() puts the icon in.
+
+const PATHS: Record<string, string> = {
+  folder: 'M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z',
+  minus: 'M6 12h12',
+  plus: 'M12 6v12M6 12h12',
+  chevron: 'M8 10l4 4 4-4',
+  // Display options: an open book.
+  book: 'M3 5.5h5.5A3.5 3.5 0 0 1 12 9v10a2.5 2.5 0 0 0-2.5-2.5H3zM21 5.5h-5.5A3.5 3.5 0 0 0 12 9v10a2.5 2.5 0 0 1 2.5-2.5H21z',
+  // Ruler: lines of text above a sheet of paper.
+  ruler: 'M5 5.5h14M5 9.5h14M5 13.5h9M3 17h18v3.5H3z',
+  // AI: sparkles.
+  sparkles: 'M11 3.5l1.6 4.4 4.4 1.6-4.4 1.6L11 15.5l-1.6-4.4L5 9.5l4.4-1.6zM18 14l.8 2.2 2.2.8-2.2.8L18 20l-.8-2.2-2.2-.8 2.2-.8z',
+  back: 'M19 12H5M11 18l-6-6 6-6',
+  trash: 'M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5',
+  close: 'M6 6l12 12M18 6L6 18'
+}
+
+export function icon(name: string): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.classList.add('icon-svg')
+  const path = document.createElementNS(ns, 'path')
+  path.setAttribute('d', PATHS[name] ?? '')
+  svg.append(path)
+  return svg
+}
+
+/** Put the icon into every element with a data-icon attribute. */
+export function fillIcons(root: ParentNode = document): void {
+  for (const el of root.querySelectorAll<HTMLElement>('[data-icon]')) {
+    if (!el.querySelector('.icon-svg')) el.prepend(icon(el.dataset.icon!))
+  }
+}

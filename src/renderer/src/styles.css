@@ -9,6 +9,8 @@
   --border: light-dark(#d2d2d7, #3a3a3c);
   --accent: light-dark(#2f5d8a, #7fb0e0);
   --error: light-dark(#c4001a, #ff6b6b);
+  --hover: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08));
+  --tint: light-dark(rgba(47, 93, 138, 0.14), rgba(127, 176, 224, 0.18));
 }
 /* The Appearance setting overrides the OS (scrollbars and form controls follow too). */
 :root[data-theme="light"] { color-scheme: light; }
@@ -128,9 +130,7 @@ button[aria-pressed="true"] {
 
 /* --- Ruler settings panel --- */
 .panel {
-  position: absolute;
-  top: calc(var(--toolbar-h) + 6px);
-  right: 12px;
+  position: fixed;
   z-index: 100;
   width: 380px;
   max-width: calc(100vw - 24px);
@@ -437,3 +437,60 @@ button:disabled { opacity: 0.5; cursor: default; }
 #toolbar > .theme-toggle { margin-left: auto; }
 /* No threads yet: let the hint sit at the top instead of an empty list taking the space. */
 #ai-threads:empty { display: none; }
+
+
+/* --- Minimal toolbar ------------------------------------------------------------
+   Flat icon buttons that show a soft background on hover; active toggles get a
+   tint; thin dividers separate groups: page │ zoom │ display, ruler, AI. */
+#toolbar { gap: 2px; padding: 0 8px; }
+#toolbar .group { gap: 2px; }
+#title { padding: 0 8px; }
+
+.tool {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+}
+.tool:hover { background: var(--hover); color: var(--text); border: none; }
+.tool[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.tool[aria-pressed="true"] { background: var(--tint); color: var(--accent); border: none; }
+.icon-svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.split { gap: 0; }
+.split .tool { border-radius: 7px 0 0 7px; }
+.split .tool.chevron { width: 16px; border-radius: 0 7px 7px 0; }
+.split .tool.chevron .icon-svg { width: 13px; height: 13px; }
+.divider { width: 1px; height: 18px; background: var(--border); margin: 0 6px; flex: none; }
+
+/* Page number and zoom: plain text until hovered / focused. */
+#toolbar select, #page-number {
+  border: none;
+  background: none;
+  border-radius: 7px;
+  padding: 4px 6px;
+  color: var(--text);
+}
+#toolbar select:hover, #page-number:hover, #page-number:focus { background: var(--hover); outline: none; }
+#page-number { width: 52px; }
+#page-number::-webkit-inner-spin-button { display: none; }
+#zoom { width: 92px; text-align: center; text-align-last: center; appearance: none; cursor: pointer; }
+
+/* --- Minimal AI panel ------------------------------------------------------------- */
+.ai-foot { flex: none; padding: 8px 14px; border-top: 1px solid var(--border); }
+.ai-foot .link-button { color: var(--muted); font-size: 12px; }
+.ai-foot .link-button:hover { color: var(--text); text-decoration: none; }
+.chat-head { align-items: center; padding: 6px 6px 6px 4px; }
+.chat-head .tool { flex: none; }
