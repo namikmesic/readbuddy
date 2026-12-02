@@ -16,9 +16,9 @@ export interface PageSize {
 
 /** PDF.js renders 1 PDF point (1/72 inch) as 96/72 CSS pixels at 100% zoom. */
 const PDF_TO_CSS = 96 / 72
-/** Room for the scrollbar and page shadow (PDF.js uses the same idea). */
-const H_PADDING = 40
-const V_PADDING = 24
+/** Flush layout: pages fill the area exactly (clientWidth already excludes a scrollbar).
+ *  Just the 1px hairline between the two pages of a spread. */
+const H_GAP = 1
 
 /** Most common page size, sampled from up to ~40 pages spread across the book. */
 export async function typicalPageSize(doc: PDFDocumentProxy): Promise<PageSize> {
@@ -50,8 +50,8 @@ export function presetScale(
   container: { clientWidth: number; clientHeight: number },
   pagesPerRow: number
 ): number {
-  const widthScale = (container.clientWidth - H_PADDING) / (page.width * PDF_TO_CSS * pagesPerRow)
+  const widthScale = (container.clientWidth - H_GAP * (pagesPerRow - 1)) / (page.width * PDF_TO_CSS * pagesPerRow)
   if (mode === 'page-width') return widthScale
-  const heightScale = (container.clientHeight - V_PADDING) / (page.height * PDF_TO_CSS)
+  const heightScale = container.clientHeight / (page.height * PDF_TO_CSS)
   return Math.min(widthScale, heightScale)
 }

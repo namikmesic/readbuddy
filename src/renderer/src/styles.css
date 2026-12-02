@@ -76,12 +76,17 @@ button:hover { border-color: var(--muted); }
   inset: var(--toolbar-h) 0 0 0;
   overflow: auto;
 }
-.pdfViewer { padding: 16px 0; }
+/* Flush layout: pages fill the reading area edge to edge, no shadows. The 1px gaps
+   between pages let the background show through as hairline separators. */
+.pdfViewer { padding: 0; }
 .pdfViewer .page {
-  box-shadow: 0 1px 10px rgba(0, 0, 0, 0.25);
+  box-shadow: none;
   border: none;
-  margin: 0 auto 16px;
+  margin: 0 auto 1px;
 }
+.pdfViewer .spread { margin: 0; }
+.pdfViewer .spread .page { margin: 0 0 1px; vertical-align: top; }
+.pdfViewer .spread .page + .page { margin-left: 1px; }
 
 /* --- Empty state & errors --- */
 #empty {
@@ -430,3 +435,5 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* Appearance toggle, far right of the toolbar. */
 .theme-toggle { width: 30px; padding: 4px 0; font-size: 15px; line-height: 1; }
 #toolbar > .theme-toggle { margin-left: auto; }
+/* No threads yet: let the hint sit at the top instead of an empty list taking the space. */
+#ai-threads:empty { display: none; }
