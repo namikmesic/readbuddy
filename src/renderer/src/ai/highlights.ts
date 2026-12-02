@@ -5,7 +5,13 @@
 // put things there). Rectangles are stored as fractions of the page size, so a
 // highlight stays on its words at any zoom and in any layout.
 
-import type { PageRect, Thread } from '../../../shared/api'
+import type { Anchor, PageRect } from '../../../shared/api'
+
+/** Something to highlight: a passage you asked about (id = the question's turn id). */
+export interface Mark {
+  id: number
+  rects: PageRect[]
+}
 
 interface ViewerLike {
   getPageView(index: number): { div: HTMLDivElement } | undefined
@@ -13,8 +19,8 @@ interface ViewerLike {
 
 export class HighlightLayer {
   private readonly layer = document.createElement('div')
-  private threads: Thread[] = []
-  private active: string | null = null
+  private marks: Mark[] = []
+  private active: number | null = null
 
   constructor(
     private readonly container: HTMLDivElement,
@@ -27,20 +33,20 @@ export class HighlightLayer {
     new ResizeObserver(() => this.redraw()).observe(viewerEl)
   }
 
-  setThreads(threads: Thread[], active: string | null): void {
-    this.threads = threads
+  setMarks(marks: Mark[], active: number | null): void {
+    this.marks = marks
     this.active = active
     this.redraw()
   }
 
   redraw(): void {
     this.layer.replaceChildren()
-    for (const thread of this.threads) {
-      for (const r of thread.anchor.rects) {
+    for (const mark of this.marks) {
+      for (const r of mark.rects) {
         const box = this.screenRect(r)
         if (!box) continue
         const el = document.createElement('div')
-        el.className = 'highlight' + (thread.id === this.active ? ' active' : '')
+        el.className = 'highlight' + (mark.id === this.active ? ' active' : '')
         el.style.transform = `translate(${box.left}px, ${box.top}px)`
         el.style.width = `${box.width}px`
         el.style.height = `${box.height}px`
@@ -49,23 +55,23 @@ export class HighlightLayer {
     }
   }
 
-  /** Which thread's highlight is under this point (for clicking a highlight). */
-  threadAt(clientX: number, clientY: number): string | null {
+  /** Which highlight is under this point (for clicking a highlight). */
+  markAt(clientX: number, clientY: number): number | null {
     const c = this.container.getBoundingClientRect()
     const x = clientX - c.left + this.container.scrollLeft
     const y = clientY - c.top + this.container.scrollTop
-    for (const thread of this.threads) {
-      for (const r of thread.anchor.rects) {
+    for (const mark of this.marks) {
+      for (const r of mark.rects) {
         const b = this.screenRect(r)
-        if (b && x >= b.left && x <= b.left + b.width && y >= b.top && y <= b.top + b.height) return thread.id
+        if (b && x >= b.left && x <= b.left + b.width && y >= b.top && y <= b.top + b.height) return mark.id
       }
     }
     return null
   }
 
-  /** Where a thread's passage is, in the scroll container's content coordinates. */
-  topOf(thread: Thread): number | null {
-    const tops = thread.anchor.rects.map((r) => this.screenRect(r)?.top).filter((t): t is number => t !== undefined)
+  /** Where a passage is, in the scroll container's content coordinates. */
+  topOf(rects: PageRect[]): number | null {
+    const tops = rects.map((r) => this.screenRect(r)?.top).filter((t): t is number => t !== undefined)
     return tops.length ? Math.min(...tops) : null
   }
 
@@ -83,7 +89,7 @@ export class HighlightLayer {
 }
 
 /** The selected text as an anchor: page, text, and one rectangle per line. */
-export function anchorFromSelection(selection: Selection): { page: number; text: string; rects: PageRect[] } | null {
+export function anchorFromSelection(selection: Selection): Anchor | null {
   if (selection.isCollapsed || selection.rangeCount === 0) return null
   const range = selection.getRangeAt(0)
   const start = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)
@@ -128,5 +134,5 @@ export function anchorFromSelection(selection: Selection): { page: number; text:
     }
   }
   if (!rects.length) return null
-  return { page: rects[0].page, text, rects }
+  return { kind: 'selection', pages: [...new Set(rects.map((r) => r.page))], text, rects }
 }

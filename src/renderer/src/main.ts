@@ -13,7 +13,7 @@ import './styles.css'
 import type { OpenedBook, Theme } from '../../shared/api'
 import { anchorFromSelection, HighlightLayer } from './ai/highlights'
 import { fillIcons } from './icons'
-import { AiPanel, type QuickAction } from './ai/panel'
+import { AiChat, type QuickAction } from './ai/chat'
 import { DEFAULT_RULER, ReadingRuler, type RulerSettings } from './ruler/ruler'
 import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
 import { presetScale, typicalPageSize, type PageSize } from './zoom'
@@ -50,9 +50,40 @@ linkService.setViewer(viewer)
 
 const ruler = new ReadingRuler(container, viewerEl, viewer)
 const highlights = new HighlightLayer(container, viewerEl, viewer)
-const aiPanel = new AiPanel(highlights, (y) =>
-  container.scrollTo({ top: y - container.clientHeight * 0.3, behavior: 'smooth' })
-)
+const aiChat = new AiChat(highlights, {
+  visiblePages,
+  scrollToContentY: (y) => container.scrollTo({ top: y - container.clientHeight * 0.3, behavior: 'smooth' }),
+  goToPage: (page) => {
+    viewer.currentPageNumber = page
+  }
+})
+
+/** Pages on screen (at least a fifth visible), at most three. */
+function visiblePages(): number[] {
+  if (!currentDoc) return []
+  const c = container.getBoundingClientRect()
+  const pages: number[] = []
+  const current = viewer.currentPageNumber
+  for (let p = Math.max(1, current - 2); p <= Math.min(currentDoc.numPages, current + 3); p++) {
+    const r = viewer.getPageView(p - 1)?.div.getBoundingClientRect()
+    if (!r) continue
+    const visibleHeight = Math.min(r.bottom, c.bottom) - Math.max(r.top, c.top)
+    const visibleWidth = Math.min(r.right, c.right) - Math.max(r.left, c.left)
+    if (visibleWidth > 0 && visibleHeight > Math.min(r.height, c.height) * 0.2) pages.push(p)
+  }
+  return pages.slice(0, 3)
+}
+
+// The chat's "Viewing pp. …" line follows scrolling (once per frame at most).
+let contextQueued = false
+container.addEventListener('scroll', () => {
+  if (contextQueued) return
+  contextQueued = true
+  requestAnimationFrame(() => {
+    contextQueued = false
+    aiChat.refreshContext()
+  })
+})
 let settings: RulerSettings = loadRulerSettings()
 ruler.applySettings(settings)
 
@@ -97,7 +128,7 @@ async function openBook(book: OpenedBook): Promise<void> {
     const title = (info as { Title?: string }).Title?.trim()
     $('title').textContent = title ? `${title} — ${book.name}` : book.name
     document.title = title || book.name
-    await aiPanel.setBook(doc, fingerprint, title || book.name.replace(/\.pdf$/i, ''))
+    await aiChat.setBook(doc, fingerprint, title || book.name.replace(/\.pdf$/i, ''))
 
     $('page-count').textContent = `/ ${doc.numPages}`
     pageInput.max = String(doc.numPages)
@@ -355,20 +386,20 @@ container.addEventListener('click', (e) => {
     if (page) ruler.placeAtPoint(e.clientX, e.clientY, Number(page))
     return
   }
-  const thread = highlights.threadAt(e.clientX, e.clientY)
-  if (thread) aiPanel.showThread(thread)
+  const turn = highlights.markAt(e.clientX, e.clientY)
+  if (turn !== null) aiChat.showTurn(turn)
 })
 
 // --- Ask AI --------------------------------------------------------------------------
 const aiToggle = $<HTMLButtonElement>('ai-toggle')
-aiPanel.onOpenChange = (open) => {
+aiChat.onOpenChange = (open) => {
   // The book makes room for the panel; "fit width" re-fits through the zoom ResizeObserver.
   document.body.classList.toggle('ai-open', open)
   aiToggle.setAttribute('aria-pressed', String(open))
 }
-aiToggle.addEventListener('click', () => aiPanel.setOpen(!aiPanel.isOpen))
+aiToggle.addEventListener('click', () => aiChat.setOpen(!aiChat.isOpen))
 window.readbuddy.onCommand((command) => {
-  if (command === 'ai-settings') aiPanel.openKeyDialog()
+  if (command === 'ai-settings') aiChat.openKeyDialog()
 })
 
 // A small "Explain / Simpler / Analogy / Ask…" bar appears next to a text selection.
@@ -397,7 +428,7 @@ popover.addEventListener('click', (e) => {
   const selection = window.getSelection()
   const anchor = selection && anchorFromSelection(selection)
   if (!action || !anchor) return
-  aiPanel.askAbout(anchor, action === 'ask' ? null : (action as QuickAction))
+  aiChat.askAbout(anchor, action === 'ask' ? null : (action as QuickAction))
   selection.removeAllRanges()
   hidePopover()
 })
@@ -411,11 +442,11 @@ function askAboutCurrent(): void {
   const selection = window.getSelection()
   const anchor = (selection && anchorFromSelection(selection)) || (settings.enabled ? ruler.currentAnchor() : null)
   if (anchor) {
-    aiPanel.askAbout(anchor, null)
+    aiChat.askAbout(anchor, null)
     selection?.removeAllRanges()
     hidePopover()
   } else {
-    aiPanel.setOpen(true) // shows how to ask
+    aiChat.setOpen(true) // shows how to ask
   }
 }
 
@@ -425,7 +456,7 @@ document.addEventListener('keydown', (e) => {
 
   // Zoom: Cmd/Ctrl + = - 0. AI panel: Cmd/Ctrl + J.
   if (e.metaKey || e.ctrlKey) {
-    if (e.key === 'j' || e.key === 'J') aiPanel.setOpen(!aiPanel.isOpen)
+    if (e.key === 'j' || e.key === 'J') aiChat.setOpen(!aiChat.isOpen)
     else if (e.key === '=' || e.key === '+') zoomBy(1)
     else if (e.key === '-') zoomBy(-1)
     else if (e.key === '0') applyZoom('page-width')

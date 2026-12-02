@@ -129,15 +129,23 @@
     <button id="back-to-ruler" class="pill" hidden>↓ Back to reading position</button>
 
     <!-- AI side panel: one thread per passage you asked about. -->
+    <!-- Ask AI: one conversation per book. -->
     <aside id="ai-panel" hidden aria-label="Ask AI">
-      <div id="ai-threads"></div>
+      <div id="chat-messages" hidden></div>
       <div id="ai-empty">
-        <p>Select text in the book, then pick <b>Explain</b>, <b>Simpler</b> or <b>Analogy</b>.</p>
-        <p>Or press <kbd>A</kbd> to ask about the text just above the ruler's paper.</p>
+        <p>Ask anything about what you're reading.</p>
+        <p>Each question includes the pages on screen, or your selection if you've made one. Select text for <b>Explain</b>, <b>Simpler</b> or <b>Analogy</b>, or press <kbd>A</kbd> to ask about the text above the ruler's paper.</p>
+        <p><button id="ai-key-link" class="link-button">API key…</button></p>
       </div>
-      <footer class="ai-foot">
-        <button id="ai-settings" class="link-button">API key…</button>
-      </footer>
+      <div class="composer">
+        <div id="context-pill" class="context-pill"></div>
+        <div id="chat-quick" class="quick"></div>
+        <textarea id="chat-input" rows="2" placeholder="Ask about these pages…"></textarea>
+        <div class="composer-row">
+          <span class="composer-hint">Enter to send · Shift+Enter for a new line</span>
+          <button id="chat-send" class="primary">Send</button>
+        </div>
+      </div>
     </aside>
 
     <!-- Appears next to a text selection. -->

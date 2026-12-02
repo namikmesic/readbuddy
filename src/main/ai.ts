@@ -10,14 +10,18 @@ import { app, safeStorage } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AiEvent, AskRequest, SetKeyResult } from '../shared/api'
+import type { AiEvent, AskRequest, AskStarted, SetKeyResult } from '../shared/api'
+import * as session from './session'
 
 const MODEL = 'claude-opus-5-5'
 
-const SYSTEM_PROMPT = `You are ReadBuddy, a reading companion built into a PDF reader. The reader selects a passage in the book they're reading and asks about it.
+const SYSTEM_PROMPT = `You are ReadBuddy, a reading companion built into a PDF reader. This is one ongoing conversation about a book, spanning the whole time the reader spends with it.
+
+Each of the reader's messages starts with where they are: either a passage they selected, or the pages they're looking at. Text of the pages comes with the message the first time a page is needed; later messages refer back to it.
 
 How to answer:
 - Ground the answer in the book pages provided. Use the surrounding text to resolve references ("it", "this", earlier definitions, notation).
+- Questions usually refer to where the reader is right now. Connect to earlier parts of the conversation when that helps.
 - If the pages don't cover something, use general knowledge, and say when you go beyond the book.
 - Be concise: get to the point, usually in under 200 words. The reader can ask follow-ups.
 - Prefer plain language and concrete examples. Use an analogy when it genuinely clarifies.
@@ -68,58 +72,83 @@ export async function clearKey(): Promise<void> {
 
 // --- Asking ----------------------------------------------------------------------
 
+/** The model that will write memory notes when the conversation gets compacted (step 2). */
+export const NOTES_MODEL = MODEL
+
 const running = new Map<string, { abort(): void }>()
 
 export function cancel(requestId: string): void {
   running.get(requestId)?.abort()
 }
 
-/** Turn a thread into API messages. The book pages and the passage go first, so
- *  every follow-up in a thread starts with the same text and hits the prompt cache. */
-function toApiMessages(req: AskRequest): Anthropic.Beta.BetaMessageParam[] {
-  const attr = (s: string): string => s.replace(/["<>]/g, '')
-  const pages = req.context.map((p) => `<page number="${p.page}">\n${p.text}\n</page>`).join('\n')
-  const bookTag = `<book title="${attr(req.book.title)}"${req.book.chapter ? ` chapter="${attr(req.book.chapter)}"` : ''}>`
-  const bookContext = `${bookTag}\n${pages}\n</book>`
-  const passage = `The passage I selected (page ${req.anchor.page}):\n<passage>\n${req.anchor.text}\n</passage>`
-
-  const out: Anthropic.Beta.BetaMessageParam[] = []
-  req.messages.forEach((m, i) => {
-    if (m.role === 'assistant') {
-      if (m.text.trim()) out.push({ role: 'assistant', content: m.text })
-      return
-    }
-    if (i === 0) {
-      out.push({
-        role: 'user',
-        content: [
-          { type: 'text', text: bookContext },
-          { type: 'text', text: `${passage}\n\n${m.text}` }
-        ]
-      })
-    } else {
-      out.push({ role: 'user', content: m.text })
-    }
-  })
-  return out
+const pageRange = (pages: number[]): string => {
+  const sorted = [...new Set(pages)].sort((a, b) => a - b)
+  if (sorted.length === 1) return `page ${sorted[0]}`
+  const contiguous = sorted.every((p, i) => i === 0 || p === sorted[i - 1] + 1)
+  return contiguous ? `pages ${sorted[0]}–${sorted[sorted.length - 1]}` : `pages ${sorted.join(', ')}`
 }
 
-export async function ask(req: AskRequest, send: (event: AiEvent) => void): Promise<void> {
+/** What Claude is sent for a question: any page text it hasn't seen yet, where the
+ *  reader is (a passage, or the pages on screen), and the question itself. */
+function composeQuestion(req: AskRequest, newPages: { page: number; text: string }[]): string {
+  const parts: string[] = []
+  if (newPages.length) {
+    parts.push(newPages.map((p) => `<page number="${p.page}">\n${p.text}\n</page>`).join('\n'))
+  }
+  const chapter = req.book.chapter ? ` (${req.book.chapter.replace(/[<>]/g, '')})` : ''
+  if (req.anchor.kind === 'selection' && req.anchor.text) {
+    parts.push(`I selected this passage on ${pageRange(req.anchor.pages)}${chapter}:\n<passage>\n${req.anchor.text}\n</passage>`)
+  } else {
+    parts.push(`I'm looking at ${pageRange(req.anchor.pages)}${chapter}.`)
+  }
+  parts.push(req.question)
+  return parts.join('\n\n')
+}
+
+/** Store the question, then stream the answer from the whole live conversation. */
+export async function ask(req: AskRequest, send: (event: AiEvent) => void): Promise<AskStarted> {
+  const alreadySent = session.pagesInWindow(req.bookId)
+  const newPages = req.pages.filter((p) => p.text.trim() && !alreadySent.has(p.page))
+  const userTurnId = session.insertTurn(req.bookId, {
+    role: 'user',
+    text: req.question,
+    action: req.action,
+    anchor: req.anchor,
+    content: composeQuestion(req, newPages),
+    pagesSent: newPages.map((p) => p.page)
+  })
+  const assistantTurnId = session.insertTurn(req.bookId, { role: 'assistant' })
+  session.streamingIds.add(assistantTurnId)
+  void stream(req, assistantTurnId, send)
+  return { userTurnId, assistantTurnId }
+}
+
+async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) => void): Promise<void> {
+  let text = ''
+  const finish = (error?: string): void => {
+    session.finishAnswer(answerId, text, error)
+    session.streamingIds.delete(answerId)
+    running.delete(req.requestId)
+  }
+
   const client = await makeClient()
   if (!client) {
+    finish('Add your Anthropic API key first.')
     send({ type: 'error', requestId: req.requestId, message: 'Add your Anthropic API key first.', needsKey: true })
     return
   }
 
+  const title = req.book.title.replace(/[<>]/g, '')
   const stream = client.beta.messages.stream({
     model: MODEL,
     max_tokens: 16000,
-    system: SYSTEM_PROMPT,
-    messages: toApiMessages(req),
-    // Claude decides how much to think; medium effort suits quick reading questions.
+    // The book's title is part of the (unchanging) system prompt, so it stays cached.
+    system: `${SYSTEM_PROMPT}\n\nThe book: ${title}`,
+    messages: session.apiMessages(req.bookId, answerId),
+    // Claude decides how much to think; medium effort suits reading questions.
     thinking: { type: 'adaptive' },
     output_config: { effort: 'medium' },
-    // Cache the conversation prefix: follow-ups reread the book pages at ~10% of the price.
+    // Cache the conversation so far: each request rereads it at ~10% of the price.
     cache_control: { type: 'ephemeral' },
     // If a safety filter declines the request, the API retries it on a fallback model.
     betas: ['server-side-fallback-2026-07-01'],
@@ -127,16 +156,20 @@ export async function ask(req: AskRequest, send: (event: AiEvent) => void): Prom
   })
   running.set(req.requestId, stream)
 
-  stream.on('text', (delta) => send({ type: 'delta', requestId: req.requestId, text: delta }))
+  stream.on('text', (delta) => {
+    text += delta
+    send({ type: 'delta', requestId: req.requestId, text: delta })
+  })
 
   try {
     const final = await stream.finalMessage()
-    send({ type: 'done', requestId: req.requestId, refused: final.stop_reason === 'refusal', servedBy: final.model })
+    const refused = final.stop_reason === 'refusal'
+    finish(refused && !text ? 'Claude declined to answer this one.' : undefined)
+    send({ type: 'done', requestId: req.requestId, refused, servedBy: final.model })
   } catch (err) {
     const { message, needsKey } = describeError(err)
+    finish(message)
     send({ type: 'error', requestId: req.requestId, message, needsKey })
-  } finally {
-    running.delete(req.requestId)
   }
 }
 
@@ -157,6 +190,10 @@ function describeError(err: unknown): { message: string; needsKey?: boolean } {
   if (err instanceof Anthropic.APIConnectionError) {
     return { message: "Couldn't reach Anthropic. Check your internet connection." }
   }
-  if (err instanceof Anthropic.APIError) return { message: `API error ${err.status ?? ''}: ${err.message}` }
+  if (err instanceof Anthropic.APIError) {
+    // Show the API's own explanation, not the raw JSON body.
+    const body = err.error as { error?: { message?: string } } | undefined
+    return { message: `API error ${err.status ?? ''}: ${body?.error?.message ?? err.message}` }
+  }
   return { message: String(err) }
 }

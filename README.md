@@ -72,13 +72,20 @@ How it finds lines: PDFs don't contain lines, only text fragments at coordinates
 
 ## Ask AI
 
-Select text in the book and a small bar appears: **Explain**, **Simpler**, **Analogy**, or **Ask…** your own question. Or press **A** to ask about the selection, or about the text just above the ruler's paper. Answers stream into a side panel (sparkle icon, ⌘J / Ctrl+J), one thread per passage, like comments in a shared document. The panel has two sizes: a **compact list** of all threads (default, so many fit), and a wider **chat view** of one thread (sized to the window, messages scroll, the input stays pinned at the bottom); **←** goes back to the list. Drag the panel's left edge to resize it (the list and the chat remember their own widths; double-click the edge to reset). Asked-about passages are highlighted in the book: click a highlight to open its thread, click a thread's quote to jump back to the passage. Threads are saved per book.
+One continuous conversation per book, docked on the right (sparkle icon, ⌘J / Ctrl+J), like a code editor's chat panel. Every question carries an **anchor**, i.e. where it was asked:
+
+- **a selection:** select text and pick **Explain**, **Simpler**, **Analogy** or **Ask…**; or press **A** to ask about your selection or the text just above the ruler's paper;
+- **the view:** with nothing selected, the pages on screen.
+
+The line above the input always shows which one the next question will include. Your messages show it as a chip (**¶ p. 65** for a passage, **pp. 64–65** for what was on screen) that jumps back to the place; passages you asked about are highlighted, and clicking a highlight finds the question in the chat. Drag the panel's left edge to resize it (double-click to reset).
 
 **Setup:** the first time you ask (or via ReadBuddy → AI Settings…), ReadBuddy asks for an Anthropic API key (create one at console.anthropic.com; billing must be set up, a Claude.ai subscription doesn't include API access). It's checked with Anthropic, then stored encrypted with the system keychain (Electron `safeStorage`). Alternatively, set `ANTHROPIC_API_KEY` before starting the app.
 
-**How it works:** the UI never sees the key. It sends the passage and question to the backend (`src/main/ai.ts`), which calls Claude Opus 5.5 with streaming and sends the answer back token by token. Each question includes the book title, the chapter (from the PDF's table of contents), and the text of the page before, the page of, and the page after the passage, so references like "it" or earlier definitions make sense. That context is prompt-cached, so follow-ups in a thread are cheaper and faster. A typical question costs about 3 cents.
+**How it works:** the UI never sees the key; the backend (`src/main/ai.ts`) calls Claude Opus 5.5 with streaming. Each question is sent with the text of the relevant pages, but **a page's text is only sent the first time** it's needed in the conversation; later questions refer back to it. Each user turn is stored exactly as sent and replayed byte for byte, so every request starts with the previous one unchanged and **prompt caching** rereads the conversation at about a tenth of the price.
 
-Threads are stored as JSON, one file per book, in the app's data folder (`~/Library/Application Support/readbuddy/books/` on a Mac).
+**Storage:** SQLite (`readbuddy.db` in the app's data folder, via Node's built-in `node:sqlite`): one row per message, with its anchor, the exact text Claude was sent, and which pages it introduced. Threads from earlier versions are imported automatically.
+
+**Next (memory):** when a conversation outgrows the context window, older turns will be compacted into notes per passage / page (written by Claude Opus 5.5) and recalled automatically when you return to those pages.
 
 ## Other scripts
 

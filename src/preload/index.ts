@@ -38,9 +38,9 @@ const api: ReadBuddyApi = {
     }
   },
 
-  threads: {
-    load: (bookId) => ipcRenderer.invoke(IPC.threadsLoad, bookId),
-    save: (bookId, data) => ipcRenderer.invoke(IPC.threadsSave, bookId, data)
+  session: {
+    load: (bookId) => ipcRenderer.invoke(IPC.sessionLoad, bookId),
+    deleteTurns: (bookId, ids) => ipcRenderer.invoke(IPC.sessionDeleteTurns, bookId, ids)
   }
 }
 

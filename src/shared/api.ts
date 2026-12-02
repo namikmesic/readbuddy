@@ -10,7 +10,10 @@ export interface OpenedBook {
   data: Uint8Array
 }
 
-// --- AI threads -------------------------------------------------------------------
+// --- AI session ----------------------------------------------------------------------
+// One continuous conversation per book. Every question is tagged with where it
+// was asked (its anchor), so each part of the conversation traces back to a
+// passage or to the pages that were on screen.
 
 /** A rectangle on a page, as fractions of the page size (0–1), so it survives zooming. */
 export interface PageRect {
@@ -21,44 +24,47 @@ export interface PageRect {
   h: number
 }
 
-/** The passage a thread is about. */
+/** Where a question was asked: a selected passage, or the pages on screen. */
 export interface Anchor {
-  page: number
-  text: string
-  rects: PageRect[]
+  kind: 'selection' | 'view'
+  pages: number[]
+  /** The selected passage (selection only). */
+  text?: string
+  /** Highlight rectangles for the passage (selection only). */
+  rects?: PageRect[]
 }
 
-export interface ChatMessage {
+/** One message in the book's conversation, as stored. */
+export interface Turn {
+  id: number
   role: 'user' | 'assistant'
+  /** User: the question as typed. Assistant: the answer. */
   text: string
-  /** Quick action that produced a user message ('explain' | 'simpler' | 'analogy'). */
+  /** Quick action behind a question ('explain' | 'simpler' | 'analogy'). */
   action?: string
-  /** Set when the answer failed or was cut short. */
+  /** Assistant: why the answer failed or stopped. */
   error?: string
-}
-
-export interface Thread {
-  id: string
-  anchor: Anchor
-  messages: ChatMessage[]
+  /** User turns: where the question was asked. */
+  anchor?: Anchor
   createdAt: number
-}
-
-/** What's saved per book. */
-export interface BookThreads {
-  version: 1
-  threads: Thread[]
 }
 
 /** Everything the backend needs to answer one question. */
 export interface AskRequest {
   requestId: string
+  bookId: string
   book: { title: string; chapter?: string }
-  /** Text of the pages around the passage, in reading order. */
-  context: { page: number; text: string }[]
   anchor: Anchor
-  /** The whole thread so far; the last message is the new question (role 'user'). */
-  messages: ChatMessage[]
+  question: string
+  action?: string
+  /** Text of pages that may be relevant. The backend only sends Claude the ones
+   *  it hasn't already sent earlier in the conversation. */
+  pages: { page: number; text: string }[]
+}
+
+export interface AskStarted {
+  userTurnId: number
+  assistantTurnId: number
 }
 
 export type AiEvent =
@@ -86,8 +92,8 @@ export interface ReadBuddyApi {
     /** Check the key with Anthropic, then store it encrypted. */
     setKey(key: string): Promise<SetKeyResult>
     clearKey(): Promise<void>
-    /** Start answering; the answer streams back through onEvent. */
-    ask(request: AskRequest): Promise<void>
+    /** Store the question and start answering; the answer streams back through onEvent. */
+    ask(request: AskRequest): Promise<AskStarted>
     cancel(requestId: string): void
     onEvent(callback: (event: AiEvent) => void): void
   }
@@ -99,9 +105,11 @@ export interface ReadBuddyApi {
     onChange(callback: (theme: Theme) => void): void
   }
 
-  threads: {
-    load(bookId: string): Promise<BookThreads | null>
-    save(bookId: string, data: BookThreads): Promise<void>
+  session: {
+    /** The book's conversation, oldest first. */
+    load(bookId: string): Promise<Turn[]>
+    /** Remove turns (used to retry a failed answer). */
+    deleteTurns(bookId: string, ids: number[]): Promise<void>
   }
 }
 
@@ -120,6 +128,6 @@ export const IPC = {
   themeGet: 'theme:get',
   themeSet: 'theme:set',
   themeChanged: 'theme:changed',
-  threadsLoad: 'threads:load',
-  threadsSave: 'threads:save'
+  sessionLoad: 'session:load',
+  sessionDeleteTurns: 'session:delete-turns'
 } as const

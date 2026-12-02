@@ -193,7 +193,7 @@ export class ReadingRuler {
         h: (l.bottom - l.top) / pl.height
       }
     })
-    return { page: cur.page, text: unit.text, rects }
+    return { kind: 'selection', pages: [cur.page], text: unit.text, rects }
   }
 
   /** Text under the ruler. */

@@ -8,10 +8,10 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { IPC, type AskRequest, type BookThreads, type OpenedBook, type Theme } from '../shared/api'
+import { IPC, type AskRequest, type OpenedBook, type Theme } from '../shared/api'
 import * as ai from './ai'
 import { applyTheme, getTheme, setTheme } from './settings'
-import { loadThreads, saveThreads } from './threads'
+import * as session from './session'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -166,14 +166,14 @@ ipcMain.handle(IPC.aiSetKey, (_e, key: string) => ai.setKey(key))
 ipcMain.handle(IPC.aiClearKey, () => ai.clearKey())
 ipcMain.handle(IPC.aiAsk, (e, req: AskRequest) => {
   const sender = e.sender
-  // Don't await: the answer streams back as events while this call returns right away.
-  void ai.ask(req, (event) => {
+  // Returns once the question is stored; the answer then streams back as events.
+  return ai.ask(req, (event) => {
     if (!sender.isDestroyed()) sender.send(IPC.aiEvent, event)
   })
 })
 ipcMain.on(IPC.aiCancel, (_e, requestId: string) => ai.cancel(requestId))
-ipcMain.handle(IPC.threadsLoad, (_e, bookId: string) => loadThreads(bookId))
-ipcMain.handle(IPC.threadsSave, (_e, bookId: string, data: BookThreads) => saveThreads(bookId, data))
+ipcMain.handle(IPC.sessionLoad, (_e, bookId: string) => session.loadTurns(bookId))
+ipcMain.handle(IPC.sessionDeleteTurns, (_e, bookId: string, ids: number[]) => session.deleteTurns(bookId, ids))
 
 // The UI tells us when it's listening, so a book from the command line isn't sent too early.
 ipcMain.once(IPC.rendererReady, () => {
