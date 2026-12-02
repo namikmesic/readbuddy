@@ -1,0 +1,55 @@
+# src/renderer: the UI
+
+A plain web page (no framework) running PDF.js's ready-made viewer. No Node access:
+everything outside the page goes through `window.readbuddy` (see `src/shared/api.ts`).
+
+## Layout
+
+| Path | Responsibility |
+|---|---|
+| `index.html` | all static markup: toolbar, popovers (`#display-panel`, `#ruler-panel`), `#ai-panel`, `#ask-popover`, `#key-dialog`, CSP |
+| `src/main.ts` | composition root: creates the viewer, ruler, highlights and chat; wires toolbar, popovers, keyboard, clicks, restore |
+| `src/styles.css` | layout, theme tokens (`light-dark()`, `[data-theme]`), components |
+| `src/zoom.ts` | fit-width / fit-page from the book's *typical* page size (not page 1) |
+| `src/storage.ts` | localStorage: ruler settings, per-book position (debounced per book, flushed on `pagehide`) |
+| `src/icons.ts` | inline SVG icons; `data-icon="name"` in HTML, `fillIcons()` fills them |
+| `src/ruler/` | reading ruler (see `src/ruler/CLAUDE.md`) |
+| `src/ai/` | chat, anchors, highlights (see `src/ai/CLAUDE.md`) |
+
+## How the pieces are composed (`main.ts`)
+
+Components take only what they need through small interfaces, not the whole app:
+
+- `ReadingRuler(container, viewerEl, viewer)` and `HighlightLayer(container, viewerEl, viewer)`
+  use a `ViewerLike` (just `getPageView`, `currentPageNumber`).
+- `AiChat(highlights, host)` gets a `ChatHost`: `visiblePages()`, `scrollToContentY()`, `goToPage()`.
+- Callbacks go out as properties: `ruler.onMove`, `ruler.onVisibility`, `aiChat.onOpenChange`.
+
+To add a component, follow the same pattern: construct it in `main.ts`, pass a narrow
+interface, expose callbacks rather than reaching into globals.
+
+## PDF.js facts that matter
+
+- **Events:** `pagesinit` = pages laid out at the *first* page's size; `pagesloaded` =
+  real sizes known. Restore zoom/layout at `pagesinit`, page and ruler position at
+  `pagesloaded` (otherwise books with a small cover restore to the wrong spot).
+- `pagerendered` (ignore `isDetailView`) means the page canvas was redrawn. The ruler
+  refreshes its blurred copy then.
+- `spreadMode`: 0 single, 1 "Two pages" (odd spreads), 2 "Book" (cover alone).
+- One zoom factor for all pages; PDF.js renders 1 PDF point as 96/72 CSS px at 100%.
+- PDF.js rebuilds a page's inner DOM on re-render. Overlays go in `#viewerContainer`,
+  positioned from page boxes, with coordinates stored as fractions of the page.
+- The book's identity is `doc.fingerprints[0]` (same file renamed = same book).
+
+## Input rules
+
+- A plain click never moves the ruler (text selection must stay undisturbed); Alt/Option+click does.
+  Clicking a highlight opens its question in the chat.
+- Single-key shortcuts (R, A, arrows, j/k, 1/2/3) are ignored while typing in
+  inputs/textarea or with Alt held. Cmd/Ctrl shortcuts: J (chat), = - 0 (zoom).
+
+## Theming
+
+The backend passes the saved theme in the URL (`?theme=`) so the first frame is right;
+`data-theme` on `<html>` forces light/dark, no attribute follows the system. Colors are
+tokens using `light-dark()`.

@@ -3,7 +3,8 @@
 //
 // node:sqlite is built into the Node that ships inside Electron, so there's no
 // native add-on to compile. Schema changes are numbered migrations, tracked with
-// SQLite's user_version, so future versions (e.g. memory notes) upgrade old files.
+// SQLite's user_version, so newer versions upgrade old files. Never edit an old
+// migration; append a new one.
 
 import { app } from 'electron'
 import { join } from 'node:path'

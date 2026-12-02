@@ -1,5 +1,5 @@
 // MAIN PROCESS — the "backend". Plain Node.js with access to the file system,
-// native dialogs and menus. Later: the Claude API key, API calls, SQLite.
+// native dialogs and menus, the Claude API key and calls (ai.ts), SQLite (db.ts).
 //
 // It has no DOM. The UI runs in a separate renderer process, and the two talk
 // over IPC (see src/preload/index.ts for the bridge).

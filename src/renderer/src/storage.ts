@@ -1,7 +1,7 @@
 // Small persistence helpers on top of localStorage.
 //
-// Fine for preferences and "where was I" per book. Highlights and AI chats will
-// live in a real database (SQLite in the main process) later.
+// Fine for preferences and "where was I" per book. The AI conversation and memory
+// live in SQLite in the main process (src/main/db.ts).
 
 import { DEFAULT_RULER, type RulerPosition, type RulerSettings } from './ruler/ruler'
 

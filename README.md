@@ -1,6 +1,6 @@
 # ReadBuddy
 
-A PDF/e-book reader with an integrated AI assistant (eventually). Right now: a PDF viewer with continuous scrolling, selectable text, zoom and page navigation.
+A PDF reader with a built-in AI reading companion: select a passage (or just read) and ask Claude about it, in one continuous conversation per book that remembers earlier questions. Plus an ADHD-friendly reading ruler that frosts everything below the line you're reading.
 
 **Stack:** [Electron](https://www.electronjs.org) + TypeScript + [PDF.js](https://mozilla.github.io/pdf.js/) (Mozilla's PDF engine, the one inside Firefox), built with [electron-vite](https://electron-vite.org).
 
@@ -10,9 +10,9 @@ Electron runs two kinds of processes, like a backend and a frontend:
 
 ```
 ┌──────────── main process (Node.js) ────────────┐
-│ src/main/index.ts                              │
-│ window, menu, file dialog, reading files       │
-│ later: Claude API key + calls, SQLite          │
+│ src/main/                                      │
+│ window, menu, files, API key (encrypted),      │
+│ Claude calls, conversation + memory in SQLite  │
 └───────────────▲────────────────────────────────┘
                 │ IPC (messages)
 ┌───────────────┴─ preload (the bridge) ─────────┐
@@ -22,14 +22,16 @@ Electron runs two kinds of processes, like a backend and a frontend:
                 │
 ┌───────────────┴─ renderer (Chromium) ──────────┐
 │ src/renderer/                                  │
-│ toolbar + PDF.js viewer: canvas per page,      │
-│ invisible selectable text layer on top         │
+│ PDF.js viewer (canvas per page + selectable    │
+│ text layer), reading ruler, AI chat panel      │
 └────────────────────────────────────────────────┘
 
 src/shared/api.ts   types used by both sides (defined once)
 ```
 
 The UI has no Node.js or file system access. It can only call what the preload exposes.
+
+**For AI agents and contributors:** `CLAUDE.md` is the map of the codebase, and each area (`src/main/`, `src/renderer/`, `src/renderer/src/ruler/`, `src/renderer/src/ai/`) has its own `CLAUDE.md` with its design, invariants and gotchas.
 
 ## Run
 
@@ -85,7 +87,7 @@ The line above the input always shows which one the next question will include. 
 
 **Storage:** SQLite (`readbuddy.db` in the app's data folder, via Node's built-in `node:sqlite`): one row per message, with its anchor, the exact text Claude was sent, and which pages it introduced. Threads from earlier versions are imported automatically.
 
-**Memory (infinite-feeling context):** when a request's prompt passes ~100k tokens (or via ReadBuddy → Compact AI Conversation Now), older exchanges are compacted. They're grouped by anchor (a passage, or a set of pages viewed), and one Claude Opus 5.5 request merges each group into that anchor's note (one evolving note per anchor, never duplicates) and updates a running summary of the whole conversation. The summarizer only sees questions as typed and answers, never the page text or recalled notes injected into questions, so memory is never summarized back into memory. Before each question, a recall hook injects notes for the same passage, the same pages, then neighbouring pages (skipping ones already in the live conversation). The live conversation is then: running summary, recent exchanges. In the chat, compacted messages stay readable below a divider, and questions that recalled notes show a **memory · p. 65** chip. Notes live in the `notes` table (`src/main/memory.ts`).
+**Memory (infinite-feeling context):** when a request's prompt passes ~100k tokens (or via ReadBuddy → Compact AI Conversation Now), older exchanges are compacted. They're grouped by anchor (a passage, or a set of pages viewed), and one Claude Opus 5.5 request merges each group into that anchor's note (one evolving note per anchor, never duplicates) and updates a running summary of the whole conversation. The summarizer only sees questions as typed and answers, never the page text or recalled notes injected into questions, so memory is never summarized back into memory. Failed questions in the compacted range simply leave the conversation. Before each question, a recall hook injects notes for the same passage, the same pages, then neighbouring pages (skipping ones already in the live conversation). The live conversation is then: running summary, recent exchanges. In the chat, compacted messages stay readable below a divider, and questions that recalled notes show a **memory · p. 65** chip. Notes live in the `notes` table (`src/main/memory.ts`).
 
 ## Other scripts
 
@@ -93,3 +95,5 @@ The line above the input always shows which one the next question will include. 
 npm run typecheck   # TypeScript checks for both processes
 npm run build       # production build into out/
 ```
+
+Dev-only environment variables: `READBUDDY_COMPACT_AT` (prompt tokens before automatic compaction, default 100000) and `READBUDDY_KEEP_CHARS` (how much recent conversation compaction keeps live). Handy for seeing memory work without a 100k-token conversation.
