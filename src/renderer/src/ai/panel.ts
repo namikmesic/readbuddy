@@ -27,7 +27,19 @@ export class AiPanel {
   private title = ''
   private text: BookText | null = null
   private threads: Thread[] = []
+  /** The most recently opened thread (its highlight is emphasised). */
   private active: string | null = null
+  /** The thread shown in chat mode, or null for the compact list. */
+  private chat: string | null = null
+  /** The chat view on screen, built once per thread so typing is never interrupted. */
+  private chatView: {
+    threadId: string
+    messages: HTMLElement
+    input: HTMLTextAreaElement
+    quick: HTMLButtonElement[]
+    action: HTMLButtonElement
+    count: number
+  } | null = null
   private drafts = new Map<string, string>()
   /** Answers being streamed: request id -> where the text goes. */
   private streams = new Map<string, { thread: Thread; message: ChatMessage }>()
@@ -56,6 +68,7 @@ export class AiPanel {
     this.title = title
     this.text = new BookText(doc)
     this.active = null
+    this.chat = null
     this.drafts.clear()
     const saved = await window.readbuddy.threads.load(bookId)
     this.threads = saved?.threads ?? []
@@ -80,25 +93,35 @@ export class AiPanel {
 
   /** Start (or reopen) a thread about a passage. With an action, ask right away. */
   askAbout(anchor: Anchor, action: QuickAction | null): void {
-    let thread = this.threads.find((t) => t.anchor.page === anchor.page && t.anchor.text === anchor.text)
+    // Same passage = same page, same text, same spot (books repeat sentences sometimes).
+    const samePlace = (t: Thread): boolean => Math.abs((t.anchor.rects[0]?.y ?? 0) - (anchor.rects[0]?.y ?? 0)) < 0.005
+    let thread = this.threads.find((t) => t.anchor.page === anchor.page && t.anchor.text === anchor.text && samePlace(t))
     if (!thread) {
       thread = { id: crypto.randomUUID(), anchor, messages: [], createdAt: Date.now() }
       this.threads.push(thread)
       this.save()
     }
-    this.active = thread.id
-    this.setOpen(true)
-    this.render()
+    this.openChat(thread.id)
     if (action) void this.send(thread, ACTIONS[action].prompt, action)
-    else this.focusComposer(thread.id)
+    else this.focusComposer()
   }
 
-  /** Open a thread (e.g. after clicking its highlight). */
+  /** Open a thread in chat mode (e.g. after clicking its highlight). */
   showThread(id: string): void {
+    this.openChat(id)
+  }
+
+  private openChat(id: string): void {
     this.active = id
+    this.chat = id
     this.setOpen(true)
     this.render()
-    this.list.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+
+  /** Back to the compact list of all threads. */
+  showList(): void {
+    this.chat = null
+    this.render()
   }
 
   private async send(thread: Thread, text: string, action?: QuickAction): Promise<void> {
@@ -176,6 +199,7 @@ export class AiPanel {
     this.stop(thread)
     this.threads = this.threads.filter((t) => t !== thread)
     if (this.active === thread.id) this.active = null
+    if (this.chat === thread.id) this.chat = null
     this.render()
     this.save()
   }
@@ -190,59 +214,166 @@ export class AiPanel {
   }
 
   // --- Rendering ---------------------------------------------------------------------
+  //
+  // Two modes. Compact list (default): a narrow column of short cards, so many
+  // threads fit. Chat: one thread, a wider panel (sized to the window), with the
+  // messages scrolling on their own and the input pinned at the bottom.
 
   private render(): void {
+    const thread = this.chat ? this.threads.find((t) => t.id === this.chat) : undefined
+    if (!thread) this.chat = null
+    // Chat mode widens the panel; the book makes room (and "fit width" re-fits).
+    document.body.classList.toggle('ai-chat', Boolean(thread))
+    this.empty.hidden = Boolean(thread) || this.threads.length > 0
+    this.highlights.setThreads(this.threads, this.active)
+    if (thread) this.renderChat(thread)
+    else this.renderList()
+  }
+
+  private renderList(): void {
+    this.chatView = null
+    this.list.className = 'list'
     // In reading order: by page, then top to bottom.
     const sorted = [...this.threads].sort(
       (a, b) => a.anchor.page - b.anchor.page || (a.anchor.rects[0]?.y ?? 0) - (b.anchor.rects[0]?.y ?? 0)
     )
-    this.list.replaceChildren(...sorted.map((t) => this.renderThread(t)))
-    this.empty.hidden = this.threads.length > 0
-    this.highlights.setThreads(this.threads, this.active)
+    this.list.replaceChildren(
+      ...sorted.map((thread) => {
+        const item = document.createElement('button')
+        item.className = 'thread-item' + (thread.id === this.active ? ' active' : '')
+        item.dataset.id = thread.id
+        const page = document.createElement('span')
+        page.className = 'thread-page'
+        page.textContent = `p. ${thread.anchor.page}`
+        const quote = document.createElement('span')
+        quote.className = 'thread-quote'
+        quote.textContent = thread.anchor.text
+        const meta = document.createElement('span')
+        meta.className = 'thread-meta'
+        const n = thread.messages.filter((m) => m.role === 'user').length
+        meta.textContent = this.isStreaming(thread) ? 'Answering…' : n ? `${n} question${n === 1 ? '' : 's'}` : 'No questions yet'
+        item.append(page, quote, meta)
+        item.addEventListener('click', () => {
+          this.openChat(thread.id)
+          this.jumpTo(thread)
+        })
+        return item
+      })
+    )
   }
 
-  private renderThread(thread: Thread): HTMLElement {
-    const active = thread.id === this.active
-    const card = document.createElement('article')
-    card.className = 'thread' + (active ? ' active' : '')
-    card.dataset.id = thread.id
+  private renderChat(thread: Thread): void {
+    if (this.chatView?.threadId !== thread.id) this.buildChat(thread)
+    const view = this.chatView!
 
-    // The passage: click to open the thread and jump to it in the book.
+    // Messages: rebuild (cheap) and keep the newest in view when something was added.
+    const box = view.messages
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60
+    box.replaceChildren(...thread.messages.map((m) => this.renderMessage(thread, m)))
+    if (!thread.messages.length) {
+      const hint = document.createElement('p')
+      hint.className = 'chat-hint'
+      hint.textContent = 'Pick a quick action or type a question below.'
+      box.append(hint)
+    }
+    if (nearBottom || thread.messages.length !== view.count) box.scrollTop = box.scrollHeight
+    view.count = thread.messages.length
+
+    // Composer state: while an answer streams, Send becomes Stop.
+    const streaming = this.isStreaming(thread)
+    for (const b of view.quick) b.disabled = streaming
+    view.action.textContent = streaming ? 'Stop' : 'Send'
+    view.input.placeholder = thread.messages.length ? 'Ask a follow-up…' : 'Ask about this passage…'
+  }
+
+  private buildChat(thread: Thread): void {
+    this.list.className = 'chat'
+
+    // Header: back to the list, the passage (click to jump to it), delete.
+    const head = document.createElement('div')
+    head.className = 'chat-head'
+    const back = document.createElement('button')
+    back.className = 'icon'
+    back.textContent = '←'
+    back.title = 'All threads'
+    back.setAttribute('aria-label', 'All threads')
+    back.addEventListener('click', () => this.showList())
     const passage = document.createElement('button')
-    passage.className = 'thread-passage'
+    passage.className = 'chat-passage'
     passage.title = 'Show in the book'
     const page = document.createElement('span')
     page.className = 'thread-page'
     page.textContent = `p. ${thread.anchor.page}`
     const quote = document.createElement('span')
     quote.className = 'thread-quote'
-    quote.textContent = `“${thread.anchor.text}”`
+    quote.textContent = thread.anchor.text
     passage.append(page, quote)
-    passage.addEventListener('click', () => {
-      this.active = thread.id
-      this.render()
-      const y = this.highlights.topOf(thread)
-      if (y !== null) this.scrollToContentY(y)
-    })
-    card.append(passage)
-
-    if (!active) {
-      if (thread.messages.length) {
-        const count = document.createElement('span')
-        count.className = 'thread-count'
-        const n = Math.ceil(thread.messages.length / 2)
-        count.textContent = `${n} question${n === 1 ? '' : 's'}`
-        card.append(count)
-      }
-      return card
-    }
+    passage.addEventListener('click', () => this.jumpTo(thread))
+    const del = document.createElement('button')
+    del.className = 'icon'
+    del.textContent = '🗑'
+    del.title = 'Delete this thread'
+    del.setAttribute('aria-label', 'Delete this thread')
+    del.addEventListener('click', () => this.deleteThread(thread))
+    head.append(back, passage, del)
 
     const messages = document.createElement('div')
-    messages.className = 'messages'
-    for (const m of thread.messages) messages.append(this.renderMessage(thread, m))
-    card.append(messages)
-    card.append(this.renderComposer(thread))
-    return card
+    messages.className = 'chat-messages'
+
+    // Composer, pinned at the bottom.
+    const composer = document.createElement('div')
+    composer.className = 'composer'
+    const quickRow = document.createElement('div')
+    quickRow.className = 'quick'
+    const quick = (Object.entries(ACTIONS) as [QuickAction, { label: string; prompt: string }][]).map(([key, a]) => {
+      const b = document.createElement('button')
+      b.textContent = a.label
+      b.addEventListener('click', () => void this.send(thread, a.prompt, key))
+      quickRow.append(b)
+      return b
+    })
+    const input = document.createElement('textarea')
+    input.rows = 2
+    input.value = this.drafts.get(thread.id) ?? ''
+    input.addEventListener('input', () => this.drafts.set(thread.id, input.value))
+    const submit = (): void => {
+      if (this.isStreaming(thread)) return
+      const text = input.value
+      if (!text.trim()) return
+      input.value = ''
+      void this.send(thread, text)
+    }
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        submit()
+      } else if (e.key === 'Escape') {
+        input.blur()
+      }
+    })
+    const row = document.createElement('div')
+    row.className = 'composer-row'
+    const hint = document.createElement('span')
+    hint.className = 'composer-hint'
+    hint.textContent = 'Enter to send · Shift+Enter for a new line'
+    const action = document.createElement('button')
+    action.className = 'primary'
+    action.addEventListener('click', () => (this.isStreaming(thread) ? this.stop(thread) : submit()))
+    row.append(hint, action)
+    composer.append(quickRow, input, row)
+
+    this.list.replaceChildren(head, messages, composer)
+    this.chatView = { threadId: thread.id, messages, input, quick, action, count: -1 }
+  }
+
+  private jumpTo(thread: Thread): void {
+    // Wait a frame: opening chat mode resizes the book first.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const y = this.highlights.topOf(thread)
+        if (y !== null) this.scrollToContentY(y)
+      })
+    )
   }
 
   private renderMessage(thread: Thread, m: ChatMessage): HTMLElement {
@@ -299,69 +430,15 @@ export class AiPanel {
       const el = messageElements.get(m)
       const target = [...this.streams.values()].find((s) => s.message === m)
       if (!el || !el.isConnected || !target) return
-      const box = this.list
-      const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40
+      const box = this.chatView?.messages
+      const atBottom = box ? box.scrollHeight - box.scrollTop - box.clientHeight < 60 : false
       this.fillAnswer(el, target.thread, m)
-      if (atBottom) box.scrollTop = box.scrollHeight // follow the text as it arrives
+      if (box && atBottom) box.scrollTop = box.scrollHeight // follow the text as it arrives
     })
   }
 
-  private renderComposer(thread: Thread): HTMLElement {
-    const streaming = this.isStreaming(thread)
-    const composer = document.createElement('div')
-    composer.className = 'composer'
-
-    const quick = document.createElement('div')
-    quick.className = 'quick'
-    for (const [key, { label }] of Object.entries(ACTIONS)) {
-      const b = document.createElement('button')
-      b.textContent = label
-      b.disabled = streaming
-      b.addEventListener('click', () => void this.send(thread, ACTIONS[key as QuickAction].prompt, key as QuickAction))
-      quick.append(b)
-    }
-
-    const input = document.createElement('textarea')
-    input.rows = 2
-    input.placeholder = thread.messages.length ? 'Ask a follow-up…' : 'Ask about this passage…'
-    input.value = this.drafts.get(thread.id) ?? ''
-    input.addEventListener('input', () => this.drafts.set(thread.id, input.value))
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault()
-        void this.send(thread, input.value)
-      } else if (e.key === 'Escape') {
-        input.blur()
-      }
-    })
-
-    const row = document.createElement('div')
-    row.className = 'composer-row'
-    const del = document.createElement('button')
-    del.className = 'link-button danger'
-    del.textContent = 'Delete thread'
-    del.addEventListener('click', () => this.deleteThread(thread))
-    const spacer = document.createElement('span')
-    spacer.className = 'spacer'
-    const action = document.createElement('button')
-    action.className = 'primary'
-    if (streaming) {
-      action.textContent = 'Stop'
-      action.addEventListener('click', () => this.stop(thread))
-    } else {
-      action.textContent = 'Send'
-      action.addEventListener('click', () => void this.send(thread, input.value))
-    }
-    row.append(del, spacer, action)
-
-    composer.append(quick, input, row)
-    return composer
-  }
-
-  private focusComposer(threadId: string): void {
-    requestAnimationFrame(() => {
-      this.list.querySelector<HTMLTextAreaElement>(`[data-id="${threadId}"] textarea`)?.focus()
-    })
+  private focusComposer(): void {
+    requestAnimationFrame(() => this.chatView?.input.focus())
   }
 
   // --- API key dialog -----------------------------------------------------------------

@@ -72,7 +72,7 @@ How it finds lines: PDFs don't contain lines, only text fragments at coordinates
 
 ## Ask AI
 
-Select text in the book and a small bar appears: **Explain**, **Simpler**, **Analogy**, or **Ask…** your own question. Or press **A** to ask about the selection, or about the text just above the ruler's paper. Answers stream into a side panel (**Ask AI** button, ⌘J / Ctrl+J), one thread per passage, like comments in a shared document; follow-ups continue the thread. Asked-about passages are highlighted in the book: click a highlight to open its thread, click a thread's quote to jump back to the passage. Threads are saved per book.
+Select text in the book and a small bar appears: **Explain**, **Simpler**, **Analogy**, or **Ask…** your own question. Or press **A** to ask about the selection, or about the text just above the ruler's paper. Answers stream into a side panel (**Ask AI** button, ⌘J / Ctrl+J), one thread per passage, like comments in a shared document. The panel has two sizes: a **compact list** of all threads (default, so many fit), and a wider **chat view** of one thread (sized to the window, messages scroll, the input stays pinned at the bottom); **←** goes back to the list. Asked-about passages are highlighted in the book: click a highlight to open its thread, click a thread's quote to jump back to the passage. Threads are saved per book.
 
 **Setup:** the first time you ask, ReadBuddy asks for an Anthropic API key (create one at console.anthropic.com; billing must be set up, a Claude.ai subscription doesn't include API access). It's checked with Anthropic, then stored encrypted with the system keychain (Electron `safeStorage`). Alternatively, set `ANTHROPIC_API_KEY` before starting the app.
 
