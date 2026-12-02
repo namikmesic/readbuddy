@@ -30,6 +30,9 @@ export class AiPanel {
   private threads: Thread[] = []
   /** The most recently opened thread (its highlight is emphasised). */
   private active: string | null = null
+  /** A new thread you haven't asked anything in yet. It only becomes a real
+   *  (saved, listed) thread when the first question is sent; leaving discards it. */
+  private draft: Thread | null = null
   /** The thread shown in chat mode, or null for the compact list. */
   private chat: string | null = null
   /** The chat view on screen, built once per thread so typing is never interrupted. */
@@ -70,9 +73,12 @@ export class AiPanel {
     this.text = new BookText(doc)
     this.active = null
     this.chat = null
+    this.draft = null
     this.drafts.clear()
     const saved = await window.readbuddy.threads.load(bookId)
-    this.threads = saved?.threads ?? []
+    // Threads without a single question are leftovers (older versions saved them).
+    this.threads = (saved?.threads ?? []).filter((t) => t.messages.length > 0)
+    if (saved && this.threads.length !== saved.threads.length) this.save()
     // An answer interrupted by quitting the app: mark it rather than show it as "thinking".
     for (const t of this.threads) {
       const last = t.messages[t.messages.length - 1]
@@ -86,8 +92,24 @@ export class AiPanel {
   }
 
   setOpen(open: boolean): void {
+    if (!open) this.discardDraft()
     this.panel.hidden = !open
     this.onOpenChange(open)
+  }
+
+  /** Drop the unsent new thread (and its typed text), if there is one. */
+  private discardDraft(): void {
+    if (!this.draft) return
+    this.drafts.delete(this.draft.id)
+    if (this.chat === this.draft.id) this.chat = null
+    if (this.active === this.draft.id) this.active = null
+    this.draft = null
+    this.render()
+  }
+
+  /** Saved threads plus the draft being composed (it gets a highlight too). */
+  private visibleThreads(): Thread[] {
+    return this.draft ? [...this.threads, this.draft] : this.threads
   }
 
   // --- Asking ------------------------------------------------------------------------
@@ -98,9 +120,10 @@ export class AiPanel {
     const samePlace = (t: Thread): boolean => Math.abs((t.anchor.rects[0]?.y ?? 0) - (anchor.rects[0]?.y ?? 0)) < 0.005
     let thread = this.threads.find((t) => t.anchor.page === anchor.page && t.anchor.text === anchor.text && samePlace(t))
     if (!thread) {
+      this.discardDraft()
+      // Not saved yet: it becomes a real thread when the first question is sent.
       thread = { id: crypto.randomUUID(), anchor, messages: [], createdAt: Date.now() }
-      this.threads.push(thread)
-      this.save()
+      this.draft = thread
     }
     this.openChat(thread.id)
     if (action) void this.send(thread, ACTIONS[action].prompt, action)
@@ -113,6 +136,7 @@ export class AiPanel {
   }
 
   private openChat(id: string): void {
+    if (this.draft && this.draft.id !== id) this.discardDraft()
     this.active = id
     this.chat = id
     this.setOpen(true)
@@ -122,6 +146,7 @@ export class AiPanel {
   /** Back to the compact list of all threads. */
   showList(): void {
     this.chat = null
+    this.discardDraft()
     this.render()
   }
 
@@ -134,6 +159,11 @@ export class AiPanel {
     }
     if (!this.text) return
 
+    // First question in a new thread: now it's real (listed and saved).
+    if (thread === this.draft) {
+      this.threads.push(thread)
+      this.draft = null
+    }
     thread.messages.push({ role: 'user', text, ...(action ? { action } : {}) })
     const answer: ChatMessage = { role: 'assistant', text: '' }
     thread.messages.push(answer)
@@ -196,6 +226,10 @@ export class AiPanel {
   }
 
   private deleteThread(thread: Thread): void {
+    if (thread === this.draft) {
+      this.discardDraft() // nothing asked yet: nothing to confirm
+      return
+    }
     if (!confirm('Delete this thread and its highlight?')) return
     this.stop(thread)
     this.threads = this.threads.filter((t) => t !== thread)
@@ -221,14 +255,14 @@ export class AiPanel {
   // messages scrolling on their own and the input pinned at the bottom.
 
   private render(): void {
-    const thread = this.chat ? this.threads.find((t) => t.id === this.chat) : undefined
+    const thread = this.chat ? this.visibleThreads().find((t) => t.id === this.chat) : undefined
     if (!thread) this.chat = null
     // Chat mode widens the panel; the book makes room (and "fit width" re-fits).
     document.body.classList.toggle('ai-chat', Boolean(thread))
     this.applyWidth()
     $('ai-panel').querySelector<HTMLElement>('.ai-foot')!.hidden = Boolean(thread)
     this.empty.hidden = Boolean(thread) || this.threads.length > 0
-    this.highlights.setThreads(this.threads, this.active)
+    this.highlights.setThreads(this.visibleThreads(), this.active)
     if (thread) this.renderChat(thread)
     else this.renderList()
   }
