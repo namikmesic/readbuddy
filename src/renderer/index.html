@@ -45,17 +45,20 @@
       <span class="divider" data-for="zoom-controls" hidden></span>
 
       <div class="group" id="reader-controls" hidden>
-        <button id="display-menu" class="tool with-chevron" data-icon="book" aria-expanded="false" title="Page layout and appearance" aria-label="Page layout and appearance"></button>
+        <button id="display-menu" class="tool with-chevron" data-icon="book" aria-expanded="false" title="Page layout" aria-label="Page layout"></button>
         <div class="split">
           <button id="ruler-toggle" class="tool" data-icon="ruler" aria-pressed="false" title="Reading ruler (R)" aria-label="Reading ruler"></button>
           <button id="ruler-menu" class="tool chevron" data-icon="chevron" aria-expanded="false" aria-controls="ruler-panel" title="Ruler settings" aria-label="Ruler settings"></button>
         </div>
         <button id="ai-toggle" class="tool" data-icon="sparkles" aria-pressed="false" title="Ask AI (⌘J)" aria-label="Ask AI"></button>
       </div>
+
+      <!-- Always visible, even before a book is open: appearance and the API key. -->
+      <button id="settings-menu" class="tool" data-icon="settings" aria-expanded="false" aria-controls="settings-panel" title="Settings" aria-label="Settings"></button>
     </header>
 
-    <!-- Page layout + appearance, behind the book icon. -->
-    <section id="display-panel" class="panel" hidden aria-label="Page layout and appearance">
+    <!-- Page layout, behind the book icon. -->
+    <section id="display-panel" class="panel" hidden aria-label="Page layout">
       <div class="panel-row">
         <span class="label">Pages</span>
         <div class="segmented" id="layout-choice">
@@ -64,12 +67,23 @@
           <button data-value="2" title="Like a printed book: cover alone, then 2|3, 4|5… Try both two-page options: the right one puts wide margins on the outside.">Book</button>
         </div>
       </div>
+    </section>
+
+    <!-- Settings, behind the sliders icon at the far right. -->
+    <section id="settings-panel" class="panel" hidden aria-label="Settings">
       <div class="panel-row">
         <span class="label">Appearance</span>
         <div class="segmented" id="theme-choice">
           <button data-value="system">System</button>
           <button data-value="light">Light</button>
           <button data-value="dark">Dark</button>
+        </div>
+      </div>
+      <div class="panel-row">
+        <span class="label">Ask AI: Anthropic API key</span>
+        <div class="key-row">
+          <span id="key-state">…</span>
+          <button id="key-open">Set key…</button>
         </div>
       </div>
     </section>
@@ -134,7 +148,7 @@
       <div id="chat-messages" hidden></div>
       <div id="ai-empty">
         <p>Ask anything about what you're reading.</p>
-        <p>Each question includes the pages on screen, or your selection if you've made one. Select text for <b>Explain</b>, <b>Simpler</b> or <b>Analogy</b>, or press <kbd>A</kbd> to ask about the text above the ruler's paper.</p>
+        <p>Each question includes the pages on screen, or your selection if you've made one. Select text and click <b>Ask</b>, or press <kbd>A</kbd> to ask about the text above the ruler's paper.</p>
         <p><button id="ai-key-link" class="link-button">API key…</button></p>
       </div>
       <div class="composer">

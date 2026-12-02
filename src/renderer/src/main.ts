@@ -297,11 +297,13 @@ $('theme-choice').addEventListener('click', (e) => {
   if (v) void window.readbuddy.theme.set(v)
 })
 
-// --- Popovers (display options, ruler settings) -------------------------------------------
+// --- Popovers (page layout, ruler settings, settings) ---------------------------------------
 // One open at a time, anchored under its toolbar button; click outside or Esc closes it.
+const settingsPanel = $<HTMLElement>('settings-panel')
 const popovers = [
   { panel: $<HTMLElement>('display-panel'), button: $<HTMLButtonElement>('display-menu') },
-  { panel: rulerPanel, button: rulerMenu }
+  { panel: rulerPanel, button: rulerMenu },
+  { panel: settingsPanel, button: $<HTMLButtonElement>('settings-menu') }
 ]
 function closePopovers(): void {
   for (const p of popovers) {
@@ -321,6 +323,22 @@ function togglePopover(which: (typeof popovers)[number]): void {
   which.panel.style.top = `${b.bottom + 6}px`
 }
 for (const p of popovers) p.button.addEventListener('click', () => togglePopover(p))
+
+// The key itself never comes to the UI (see src/main/ai.ts): we only ask whether one is set.
+async function showKeyState(): Promise<void> {
+  const has = await window.readbuddy.ai.hasKey()
+  const state = $('key-state')
+  state.textContent = has ? 'Set ✓' : 'Not set'
+  state.classList.toggle('ok', has)
+  $('key-open').textContent = has ? 'Change…' : 'Set key…'
+}
+$('settings-menu').addEventListener('click', () => {
+  if (!settingsPanel.hidden) void showKeyState()
+})
+$('key-open').addEventListener('click', () => {
+  closePopovers()
+  aiChat.openKeyDialog()
+})
 document.addEventListener('pointerdown', (e) => {
   const t = e.target as Node
   if (popovers.some((p) => p.panel.contains(t) || p.button.contains(t))) return

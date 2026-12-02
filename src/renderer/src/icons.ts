@@ -13,6 +13,8 @@ const PATHS: Record<string, string> = {
   ruler: 'M5 5.5h14M5 9.5h14M5 13.5h9M3 17h18v3.5H3z',
   // AI: sparkles.
   sparkles: 'M11 3.5l1.6 4.4 4.4 1.6-4.4 1.6L11 15.5l-1.6-4.4L5 9.5l4.4-1.6zM18 14l.8 2.2 2.2.8-2.2.8L18 20l-.8-2.2-2.2-.8 2.2-.8z',
+  // Settings: two sliders.
+  settings: 'M4 7h8.5M17.5 7H20M4 17h2.5M11.5 17H20M15 4.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5zM9 14.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z',
   back: 'M19 12H5M11 18l-6-6 6-6',
   trash: 'M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5',
   close: 'M6 6l12 12M18 6L6 18'

@@ -7,7 +7,7 @@ everything outside the page goes through `window.readbuddy` (see `src/shared/api
 
 | Path | Responsibility |
 |---|---|
-| `index.html` | all static markup: toolbar, popovers (`#display-panel`, `#ruler-panel`), `#ai-panel`, `#ask-popover`, `#key-dialog`, CSP |
+| `index.html` | all static markup: toolbar, popovers (`#display-panel` page layout, `#ruler-panel`, `#settings-panel` appearance + API key), `#ai-panel`, `#ask-popover`, `#key-dialog`, CSP |
 | `src/main.ts` | composition root: creates the viewer, ruler, highlights and chat; wires toolbar, popovers, keyboard, clicks, restore |
 | `src/styles.css` | layout, theme tokens (`light-dark()`, `[data-theme]`), components |
 | `src/zoom.ts` | fit-width / fit-page from the book's *typical* page size (not page 1) |
@@ -53,3 +53,10 @@ interface, expose callbacks rather than reaching into globals.
 The backend passes the saved theme in the URL (`?theme=`) so the first frame is right;
 `data-theme` on `<html>` forces light/dark, no attribute follows the system. Colors are
 tokens using `light-dark()`.
+
+## Settings
+
+`#settings-menu` sits outside `#reader-controls`, so it's visible before a book is open
+(things hidden behind "open a book first" got lost once). It holds the theme and the API
+key. The key row only shows `ai.hasKey()`, refreshed each time the panel opens; the
+button opens `AiChat.openKeyDialog()`.

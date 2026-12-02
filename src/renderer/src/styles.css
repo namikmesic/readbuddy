@@ -364,9 +364,11 @@ button:disabled { opacity: 0.5; cursor: default; }
 .msg.assistant th { background: var(--bg); }
 .msg.assistant li > p { margin: 0; }
 
-/* Appearance toggle, far right of the toolbar. */
-.theme-toggle { width: 30px; padding: 4px 0; font-size: 15px; line-height: 1; }
-#toolbar > .theme-toggle { margin-left: auto; }
+/* Settings, far right of the toolbar (the title's flex: 1 pushes it there). */
+#settings-menu { margin-left: 4px; }
+.key-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#key-state { color: var(--muted); font-size: 13px; }
+#key-state.ok { color: inherit; }
 
 
 /* --- Minimal toolbar ------------------------------------------------------------
