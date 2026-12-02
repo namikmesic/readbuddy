@@ -1,10 +1,11 @@
 // PRELOAD — the bridge. Runs before the UI loads, in a sandbox that can do IPC
 // but has no file system access. It exposes a tiny, explicit API on
 // `window.readbuddy`: the UI can do exactly these things and nothing else.
-// (Same idea as Tauri's capabilities allowlist.)
+// (Same idea as Tauri's capabilities allowlist.) Note what's NOT here: the API
+// key. The UI can set or clear it, but never read it back.
 
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type OpenedBook, type ReadBuddyApi } from '../shared/api'
+import { IPC, type AiEvent, type OpenedBook, type ReadBuddyApi } from '../shared/api'
 
 const api: ReadBuddyApi = {
   showOpenDialog: () => ipcRenderer.invoke(IPC.showOpenDialog),
@@ -12,6 +13,22 @@ const api: ReadBuddyApi = {
   onBookOpened: (callback) => {
     ipcRenderer.on(IPC.bookOpened, (_event, book: OpenedBook) => callback(book))
     ipcRenderer.send(IPC.rendererReady)
+  },
+
+  ai: {
+    hasKey: () => ipcRenderer.invoke(IPC.aiHasKey),
+    setKey: (key) => ipcRenderer.invoke(IPC.aiSetKey, key),
+    clearKey: () => ipcRenderer.invoke(IPC.aiClearKey),
+    ask: (request) => ipcRenderer.invoke(IPC.aiAsk, request),
+    cancel: (requestId) => ipcRenderer.send(IPC.aiCancel, requestId),
+    onEvent: (callback) => {
+      ipcRenderer.on(IPC.aiEvent, (_event, e: AiEvent) => callback(e))
+    }
+  },
+
+  threads: {
+    load: (bookId) => ipcRenderer.invoke(IPC.threadsLoad, bookId),
+    save: (bookId, data) => ipcRenderer.invoke(IPC.threadsSave, bookId, data)
   }
 }
 

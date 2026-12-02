@@ -8,7 +8,9 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { IPC, type OpenedBook } from '../shared/api'
+import { IPC, type AskRequest, type BookThreads, type OpenedBook } from '../shared/api'
+import * as ai from './ai'
+import { loadThreads, saveThreads } from './threads'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -104,6 +106,22 @@ function buildMenu(): void {
 }
 
 ipcMain.handle(IPC.showOpenDialog, () => showOpenDialog())
+
+// AI: the UI asks, the backend (which holds the API key) talks to Claude and
+// streams the answer back to the window that asked.
+ipcMain.handle(IPC.aiHasKey, () => ai.hasKey())
+ipcMain.handle(IPC.aiSetKey, (_e, key: string) => ai.setKey(key))
+ipcMain.handle(IPC.aiClearKey, () => ai.clearKey())
+ipcMain.handle(IPC.aiAsk, (e, req: AskRequest) => {
+  const sender = e.sender
+  // Don't await: the answer streams back as events while this call returns right away.
+  void ai.ask(req, (event) => {
+    if (!sender.isDestroyed()) sender.send(IPC.aiEvent, event)
+  })
+})
+ipcMain.on(IPC.aiCancel, (_e, requestId: string) => ai.cancel(requestId))
+ipcMain.handle(IPC.threadsLoad, (_e, bookId: string) => loadThreads(bookId))
+ipcMain.handle(IPC.threadsSave, (_e, bookId: string, data: BookThreads) => saveThreads(bookId, data))
 
 // The UI tells us when it's listening, so a book from the command line isn't sent too early.
 ipcMain.once(IPC.rendererReady, () => {

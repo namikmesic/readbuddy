@@ -11,6 +11,8 @@ import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/
 import 'pdfjs-dist/web/pdf_viewer.css'
 import './styles.css'
 import type { OpenedBook } from '../../shared/api'
+import { anchorFromSelection, HighlightLayer } from './ai/highlights'
+import { AiPanel, type QuickAction } from './ai/panel'
 import { DEFAULT_RULER, ReadingRuler, type RulerSettings } from './ruler/ruler'
 import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
 import { presetScale, typicalPageSize, type PageSize } from './zoom'
@@ -41,6 +43,10 @@ const viewer = new PDFViewer({ container, viewer: viewerEl, eventBus, linkServic
 linkService.setViewer(viewer)
 
 const ruler = new ReadingRuler(container, viewerEl, viewer)
+const highlights = new HighlightLayer(container, viewerEl, viewer)
+const aiPanel = new AiPanel(highlights, (y) =>
+  container.scrollTo({ top: y - container.clientHeight * 0.3, behavior: 'smooth' })
+)
 let settings: RulerSettings = loadRulerSettings()
 ruler.applySettings(settings)
 
@@ -85,6 +91,7 @@ async function openBook(book: OpenedBook): Promise<void> {
     const title = (info as { Title?: string }).Title?.trim()
     $('title').textContent = title ? `${title} — ${book.name}` : book.name
     document.title = title || book.name
+    await aiPanel.setBook(doc, fingerprint, title || book.name.replace(/\.pdf$/i, ''))
 
     $('page-count').textContent = `/ ${doc.numPages}`
     pageInput.max = String(doc.numPages)
@@ -280,23 +287,86 @@ $<HTMLInputElement>('ruler-anchor').addEventListener('input', (e) =>
   updateSettings({ edgeAt: Number((e.target as HTMLInputElement).value) })
 )
 
-// Click on a line to move the ruler there (but not when selecting text or clicking a link).
+// Clicks in the book. A plain click never moves the ruler (so selecting text is
+// never disturbed); Option/Alt+click does. Clicking a highlight opens its thread.
 container.addEventListener('click', (e) => {
-  if (!settings.enabled || e.detail !== 1) return
-  if (!window.getSelection()?.isCollapsed) return
+  if (e.detail !== 1 || !window.getSelection()?.isCollapsed) return
   const target = e.target as HTMLElement
   if (target.closest('a, .annotationLayer section')) return
-  const page = target.closest<HTMLElement>('.page')?.dataset.pageNumber
-  if (page) ruler.placeAtPoint(e.clientX, e.clientY, Number(page))
+  if (e.altKey && settings.enabled) {
+    const page = target.closest<HTMLElement>('.page')?.dataset.pageNumber
+    if (page) ruler.placeAtPoint(e.clientX, e.clientY, Number(page))
+    return
+  }
+  const thread = highlights.threadAt(e.clientX, e.clientY)
+  if (thread) aiPanel.showThread(thread)
 })
+
+// --- Ask AI --------------------------------------------------------------------------
+const aiToggle = $<HTMLButtonElement>('ai-toggle')
+aiPanel.onOpenChange = (open) => {
+  // The book makes room for the panel; "fit width" re-fits through the zoom ResizeObserver.
+  document.body.classList.toggle('ai-open', open)
+  aiToggle.setAttribute('aria-pressed', String(open))
+}
+aiToggle.addEventListener('click', () => aiPanel.setOpen(!aiPanel.isOpen))
+
+// A small "Explain / Simpler / Analogy / Ask…" bar appears next to a text selection.
+const popover = $<HTMLDivElement>('ask-popover')
+function hidePopover(): void {
+  popover.hidden = true
+}
+container.addEventListener('mouseup', () => {
+  // Let the browser finish updating the selection first.
+  setTimeout(() => {
+    const selection = window.getSelection()
+    if (!selection || !anchorFromSelection(selection)) return hidePopover()
+    const rects = selection.getRangeAt(0).getClientRects()
+    const last = rects[rects.length - 1]
+    if (!last) return hidePopover()
+    popover.hidden = false
+    const width = popover.offsetWidth
+    popover.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, last.right - width / 2))}px`
+    popover.style.top = `${Math.min(window.innerHeight - popover.offsetHeight - 8, last.bottom + 8)}px`
+  })
+})
+// Keep the selection alive while clicking the popover's buttons.
+popover.addEventListener('mousedown', (e) => e.preventDefault())
+popover.addEventListener('click', (e) => {
+  const action = (e.target as HTMLElement).closest('button')?.dataset.action
+  const selection = window.getSelection()
+  const anchor = selection && anchorFromSelection(selection)
+  if (!action || !anchor) return
+  aiPanel.askAbout(anchor, action === 'ask' ? null : (action as QuickAction))
+  selection.removeAllRanges()
+  hidePopover()
+})
+container.addEventListener('scroll', hidePopover)
+document.addEventListener('selectionchange', () => {
+  if (window.getSelection()?.isCollapsed) hidePopover()
+})
+
+/** Ask about the selected text, or else the text above the ruler's paper. */
+function askAboutCurrent(): void {
+  const selection = window.getSelection()
+  const anchor = (selection && anchorFromSelection(selection)) || (settings.enabled ? ruler.currentAnchor() : null)
+  if (anchor) {
+    aiPanel.askAbout(anchor, null)
+    selection?.removeAllRanges()
+    hidePopover()
+  } else {
+    aiPanel.setOpen(true) // shows how to ask
+  }
+}
 
 // --- Keyboard ------------------------------------------------------------------------
 document.addEventListener('keydown', (e) => {
   if (!currentDoc) return
 
-  // Zoom: Cmd/Ctrl + = - 0
+  // Zoom: Cmd/Ctrl + = - 0. AI panel: Cmd/Ctrl + J.
   if (e.metaKey || e.ctrlKey) {
-    if (e.key === '=' || e.key === '+') zoomBy(1)
+    if (e.key === 'j' || e.key === 'J') aiPanel.setOpen(!aiPanel.isOpen)
+    else if (e.key === '=' || e.key === '+') zoomBy(1)
     else if (e.key === '-') zoomBy(-1)
     else if (e.key === '0') applyZoom('page-width')
     else return
@@ -310,6 +380,15 @@ document.addEventListener('keydown', (e) => {
 
   if (e.key === 'Escape' && !rulerPanel.hidden) {
     setPanelOpen(false)
+    return
+  }
+  if (e.key === 'Escape' && !popover.hidden) {
+    hidePopover()
+    return
+  }
+  if (e.key === 'a' || e.key === 'A') {
+    askAboutCurrent()
+    e.preventDefault()
     return
   }
   if (e.key === 'r' || e.key === 'R') {

@@ -58,7 +58,7 @@ A sheet of frosted glass over everything below what you're reading, except it kn
 | `↓` `↑` or `J` `K` | Move the paper down / up (crosses pages) |
 | `1` `2` `3` | Move by line / sentence / paragraph |
 | `Shift`+`↓` `↑` or `]` `[` | Jump a whole paragraph |
-| Click | Move the paper to that spot |
+| `Option`+click (`Alt`+click) | Move the paper to that spot (a plain click never moves it, so selecting text is undisturbed) |
 
 - The paper is pure frosted glass: no tint, just **Blur** (adjustable), so the page keeps its own colors.
 - **Scrolling:** "Paper stays put" keeps the paper edge at one height on screen while the book slides up underneath (both run on one animation clock, so the edge doesn't wobble); "Paper moves" moves the paper down the screen instead. A long paragraph that doesn't fit above the edge keeps its first line in view.
@@ -69,6 +69,16 @@ A sheet of frosted glass over everything below what you're reading, except it kn
 Sentences come from `Intl.Segmenter` (the browser's built-in sentence splitter), with fixes for abbreviations like "e.g." and tiny fragments; code listings go line by line.
 
 How it finds lines: PDFs don't contain lines, only text fragments at coordinates. `src/renderer/src/ruler/lines.ts` rebuilds them from geometry: it groups fragments by height, detects column gutters, orders lines column by column, and marks paragraph starts by indentation, spacing or a short previous line.
+
+## Ask AI
+
+Select text in the book and a small bar appears: **Explain**, **Simpler**, **Analogy**, or **Ask…** your own question. Or press **A** to ask about the selection, or about the text just above the ruler's paper. Answers stream into a side panel (**Ask AI** button, ⌘J / Ctrl+J), one thread per passage, like comments in a shared document; follow-ups continue the thread. Asked-about passages are highlighted in the book: click a highlight to open its thread, click a thread's quote to jump back to the passage. Threads are saved per book.
+
+**Setup:** the first time you ask, ReadBuddy asks for an Anthropic API key (create one at console.anthropic.com; billing must be set up, a Claude.ai subscription doesn't include API access). It's checked with Anthropic, then stored encrypted with the system keychain (Electron `safeStorage`). Alternatively, set `ANTHROPIC_API_KEY` before starting the app.
+
+**How it works:** the UI never sees the key. It sends the passage and question to the backend (`src/main/ai.ts`), which calls Claude Opus 5.5 with streaming and sends the answer back token by token. Each question includes the book title, the chapter (from the PDF's table of contents), and the text of the page before, the page of, and the page after the passage, so references like "it" or earlier definitions make sense. That context is prompt-cached, so follow-ups in a thread are cheaper and faster. A typical question costs about 3 cents.
+
+Threads are stored as JSON, one file per book, in the app's data folder (`~/Library/Application Support/readbuddy/books/` on a Mac).
 
 ## Other scripts
 

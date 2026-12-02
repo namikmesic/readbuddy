@@ -46,6 +46,7 @@
           <option value="1">Two pages</option>
           <option value="2">Two pages, cover alone</option>
         </select>
+        <button id="ai-toggle" aria-pressed="false" title="AI panel (⌘J / Ctrl+J)">Ask AI</button>
         <div class="split">
           <button id="ruler-toggle" aria-pressed="false" title="Reading ruler (R)">Ruler</button>
           <button id="ruler-menu" aria-expanded="false" aria-controls="ruler-panel" title="Ruler settings">▾</button>
@@ -89,7 +90,8 @@
         <dt><kbd>↓</kbd> <kbd>↑</kbd> or <kbd>J</kbd> <kbd>K</kbd></dt><dd>Move the paper down / up</dd>
         <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Line / sentence / paragraph</dd>
         <dt><kbd>Shift</kbd>+<kbd>↓</kbd> <kbd>↑</kbd> or <kbd>]</kbd> <kbd>[</kbd></dt><dd>Jump a whole paragraph</dd>
-        <dt>Click</dt><dd>Move the paper there</dd>
+        <dt><kbd>⌥ Option</kbd>+click</dt><dd>Move the paper there</dd>
+        <dt><kbd>A</kbd></dt><dd>Ask AI about the selection, or the text above the paper</dd>
       </dl>
     </section>
 
@@ -105,6 +107,47 @@
     </div>
 
     <button id="back-to-ruler" class="pill" hidden>↓ Back to reading position</button>
+
+    <!-- AI side panel: one thread per passage you asked about. -->
+    <aside id="ai-panel" hidden aria-label="Ask AI">
+      <header class="ai-head">
+        <strong>Ask AI</strong>
+        <span class="spacer"></span>
+        <button id="ai-settings" class="icon" title="AI settings (API key)" aria-label="AI settings">⚙</button>
+        <button id="ai-close" class="icon" title="Close (⌘J)" aria-label="Close">✕</button>
+      </header>
+      <div id="ai-threads"></div>
+      <div id="ai-empty">
+        <p>Select some text in the book, then pick <b>Explain</b>, <b>Simpler</b> or <b>Analogy</b>.</p>
+        <p>Or press <kbd>A</kbd> to ask about the text just above the ruler's paper.</p>
+      </div>
+    </aside>
+
+    <!-- Appears next to a text selection. -->
+    <div id="ask-popover" hidden>
+      <button data-action="explain">Explain</button>
+      <button data-action="simpler">Simpler</button>
+      <button data-action="analogy">Analogy</button>
+      <button data-action="ask">Ask…</button>
+    </div>
+
+    <dialog id="key-dialog">
+      <h3>Anthropic API key</h3>
+      <p>
+        ReadBuddy asks Claude using your own API key. Create one at
+        <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>
+        (billing must be set up; a Claude.ai subscription doesn't include API access).
+      </p>
+      <p class="muted">The key is stored encrypted with your system's keychain and is only used by ReadBuddy's backend, never by the page.</p>
+      <input id="key-input" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" />
+      <p id="key-status" class="muted" aria-live="polite"></p>
+      <div class="dialog-buttons">
+        <button id="key-remove" class="link-button danger" hidden>Remove saved key</button>
+        <span class="spacer"></span>
+        <button id="key-cancel">Cancel</button>
+        <button id="key-save" class="primary">Save</button>
+      </div>
+    </dialog>
 
     <div id="error" hidden></div>
 

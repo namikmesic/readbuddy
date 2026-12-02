@@ -20,6 +20,7 @@
 // unit, even if the next sentence begins on that line.
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import type { Anchor } from '../../../shared/api'
 import { extractLines, type PageLines } from './lines'
 import { buildUnits, type StepMode, type Unit } from './units'
 
@@ -176,7 +177,26 @@ export class ReadingRuler {
     }
   }
 
-  /** Text under the ruler. Handy later for "ask AI about this". */
+  /** The line / sentence / paragraph under the ruler, as a passage to ask the AI about. */
+  currentAnchor(): Anchor | null {
+    const cur = this.cur
+    const pl = cur && this.resolved.get(cur.page)
+    const unit = cur && this.group(cur)[0]
+    if (!cur || !pl || !unit) return null
+    const rects = unit.rows.map((r) => {
+      const l = pl.lines[r.line]
+      return {
+        page: cur.page,
+        x: r.x0 / pl.width,
+        y: l.top / pl.height,
+        w: (r.x1 - r.x0) / pl.width,
+        h: (l.bottom - l.top) / pl.height
+      }
+    })
+    return { page: cur.page, text: unit.text, rects }
+  }
+
+  /** Text under the ruler. */
   currentText(): string {
     if (!this.cur) return ''
     return this.group(this.cur)
