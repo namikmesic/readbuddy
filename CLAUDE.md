@@ -41,6 +41,9 @@ shared             src/shared/api.ts   types + IPC channel names used by both si
   sent (`turns.content`) and replayed byte for byte, so prompt caching keeps working.
   Never rewrite earlier turns; put new context (page text, recalled notes) in the new
   user turn. Only compaction changes the prefix, on purpose.
+- **Side threads stay out of the main conversation.** A thread's request is the main
+  conversation + a generated header + the thread (`turns.thread_id`); the main
+  conversation never includes thread turns. See `src/main/CLAUDE.md`.
 - **Positions on a page are fractions (0–1) of the page size** (`PageRect`), so they
   survive zoom and layout changes.
 - **Our overlays (ruler, highlights) live in the scroll container, never inside PDF.js

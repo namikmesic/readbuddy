@@ -47,7 +47,12 @@ const MIGRATIONS: string[] = [
      summary     TEXT NOT NULL,               -- running summary of everything compacted
      updated_at  INTEGER NOT NULL
    );
-   ALTER TABLE turns ADD COLUMN recalled TEXT; -- JSON: notes injected into this question`
+   ALTER TABLE turns ADD COLUMN recalled TEXT; -- JSON: notes injected into this question`,
+
+  // 3: side threads. A follow-up on one earlier question, kept out of the main
+  // conversation. thread_id = the id of that main question; NULL = main conversation.
+  `ALTER TABLE turns ADD COLUMN thread_id INTEGER;
+   CREATE INDEX turns_by_thread ON turns (book_id, thread_id, id);`
 ]
 
 let db: DatabaseSync | null = null

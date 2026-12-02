@@ -142,9 +142,13 @@
 
     <button id="back-to-ruler" class="pill" hidden>↓ Back to reading position</button>
 
-    <!-- AI side panel: one thread per passage you asked about. -->
-    <!-- Ask AI: one conversation per book. -->
+    <!-- Ask AI: one conversation per book, plus side threads on single questions. -->
     <aside id="ai-panel" hidden aria-label="Ask AI">
+      <!-- Shown while a side thread is open. -->
+      <div id="thread-bar" hidden>
+        <button id="thread-back" class="tool" data-icon="back" title="Back to the main conversation (Esc)" aria-label="Back to the main conversation"></button>
+        <span id="thread-title">Thread</span>
+      </div>
       <div id="chat-messages" hidden></div>
       <div id="ai-empty">
         <p>Ask anything about what you're reading.</p>

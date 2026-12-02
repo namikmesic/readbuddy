@@ -517,6 +517,38 @@ body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user
 .pill-clear { width: 22px; height: 22px; }
 .pill-clear .icon-svg { width: 14px; height: 14px; }
 
+/* --- Side threads ---------------------------------------------------------------- */
+#thread-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 6px 6px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+#thread-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+#thread-title b { color: var(--text); font-weight: 600; }
+/* Under an answer in the main conversation: "Reply in thread" / "3 follow-ups". */
+.thread-link {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: -6px;
+  padding: 2px 8px 2px 6px;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.thread-link .icon-svg { width: 14px; height: 14px; }
+.thread-link:hover { color: var(--accent); background: var(--tint); border: none; }
+.thread-link.has-replies { color: var(--accent); background: var(--tint); }
+/* In a thread: the question it follows up on, at the top. */
+.thread-root { padding-bottom: 4px; }
+
 /* --- Memory ---------------------------------------------------------------------- */
 .turn.compacted { opacity: 0.62; }
 .memory-divider {

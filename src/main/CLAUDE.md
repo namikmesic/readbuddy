@@ -10,7 +10,7 @@ the SQLite database. The UI reaches it only through IPC (handlers in `index.ts`)
 | `index.ts` | window lifecycle, menus, IPC handlers, opening books | (none: entry point) |
 | `settings.ts` | app-wide settings JSON (theme), applied before the window exists | `getTheme`, `setTheme`, `applyTheme` |
 | `ai.ts` | API key (safeStorage), asking Claude (streaming), compaction trigger, error messages | `ask`, `cancel`, `compact`, `hasKey`, `setKey`, `clearKey` |
-| `session.ts` | the conversation: storing turns, replaying them as API messages | `insertTurn`, `finishAnswer`, `loadTurns`, `apiMessages`, `pagesInWindow`, `deleteTurns`, `streamingIds` |
+| `session.ts` | the conversation: storing turns, replaying them as API messages (main or a side thread) | `insertTurn`, `finishAnswer`, `loadTurns`, `apiMessages`, `pagesInWindow`, `threadRoot`, `pageRange`, `deleteTurns`, `streamingIds` |
 | `memory.ts` | compaction into per-anchor notes, the recall hook | `recallFor`, `memoryBlock`, `selectForAuto/Manual`, `compactExchanges`, `sessionSummary`, `anchorKey` |
 | `db.ts` | opens `readbuddy.db`, runs migrations | `getDb` |
 
@@ -33,7 +33,25 @@ Layering: `index.ts` → `ai.ts` → `session.ts` / `memory.ts` → `db.ts`. `se
    server-side refusal fallback. `finish()` writes the answer once. A request is
    registered in `running` before the first await, so Stop always works.
 6. If the prompt (input + cache read + cache write tokens) passed `COMPACT_AT_TOKENS`,
-   start `compact(…, 'auto')`.
+   start `compact(…, 'auto', thread)`.
+
+## Side threads
+
+Follow-ups on one main-conversation question, kept out of the main conversation.
+`turns.thread_id` = that question's id (NULL = main). Threads only hang off main
+questions, never off thread turns (`threadRoot` checks).
+
+- **What Claude gets** (`apiMessages(book, before, threadId)`): the live main conversation,
+  then a `<side_thread>` header, then the thread's live turns. Using the *current* main
+  conversation (not a copy frozen at the root) means the prefix the last main question
+  cached is reused.
+- **The header is generated, not stored**, from DB state: "your answer is above" while the
+  root is live; once the root is compacted, the root's answer is quoted instead, plus a
+  line saying earlier thread messages are in memory. It only changes at compaction, so
+  replays stay byte-identical between compactions.
+- **Pages and recall** count the main conversation plus *this* thread
+  (`(thread_id IS NULL OR thread_id = ?)`); other threads don't count.
+- **The main conversation never includes thread turns** (`thread_id IS NULL` everywhere it's built).
 
 ## Memory / compaction (`memory.ts`)
 
@@ -45,6 +63,13 @@ Layering: `index.ts` → `ai.ts` → `session.ts` / `memory.ts` → `db.ts`. `se
 - **No snowball:** the summarizer sees `turn.text` (questions as typed) and answers, never
   `content` (which contains injected pages and recalled notes).
 - Unanswered (failed) exchanges in the compacted range are just retired, without notes.
+- **Threads live and die with their root:** thread exchanges are compacted when their root
+  question isn't among the main exchanges kept live, except the thread being asked in
+  (`Keep.thread`) and anything still streaming (`Keep.streaming`). They're grouped by
+  anchor like everything else, so they merge into the root passage's note, marked
+  `kind="follow-up"` for the summarizer.
+- Exchanges are built per conversation: an answer belongs to the latest question *with the
+  same `thread_id`* (threads interleave with the main conversation by id).
 - All writes (notes upsert, `in_window = 0`, summary) happen in one transaction; if any
   group's note is missing, nothing changes.
 - `ai.compact` holds a per-book lock (`compacting`), taken before any await.
@@ -57,7 +82,7 @@ migration; add a new one.
 
 | Table | Rows |
 |---|---|
-| `turns` | one per message: `role`, `text` (as typed / answer), `action`, `error`, `anchor` JSON, `content` (exactly what Claude was sent), `pages_sent` JSON, `in_window`, `recalled` JSON |
+| `turns` | one per message: `role`, `text` (as typed / answer), `action`, `error`, `anchor` JSON, `content` (exactly what Claude was sent), `pages_sent` JSON, `in_window`, `recalled` JSON, `thread_id` (side thread's root question; NULL = main) |
 | `notes` | one per (book, anchor key): `kind`, `pages`, `passage`, `rects`, `note`, `source_turns`, `updated_at` (doubles as the version) |
 | `session_state` | per book: the running `summary` |
 

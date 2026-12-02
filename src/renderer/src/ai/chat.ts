@@ -6,6 +6,11 @@
 //   - a view: the page(s) on screen when nothing is selected.
 // The composer always shows which one will be attached. Your messages show it as
 // a chip that jumps back to the place, so the conversation stays traceable to the book.
+//
+// Side threads: any answered question in the main conversation can get follow-ups
+// in its own thread (like replying in a thread in a chat app). The panel then shows
+// just that question and its follow-ups; Back returns to the main conversation.
+// The backend keeps thread turns out of the main conversation Claude sees.
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { AiEvent, Anchor, Turn } from '../../../shared/api'
@@ -40,11 +45,15 @@ export class AiChat {
   private readonly sendButton = $<HTMLButtonElement>('chat-send')
   private readonly pill = $<HTMLElement>('context-pill')
   private readonly dialog = $<HTMLDialogElement>('key-dialog')
+  private readonly threadBar = $<HTMLElement>('thread-bar')
 
   private bookId = ''
   private title = ''
   private text: BookText | null = null
+  /** Every turn of the book: the main conversation and all threads. */
   private turns: Turn[] = []
+  /** The open side thread (the id of the main question it hangs off), or null for the main conversation. */
+  private thread: number | null = null
   /** A passage chosen for the next question (selection, popover or A). */
   private pending: Anchor | null = null
   /** The answer being streamed, if any (one at a time). */
@@ -68,6 +77,7 @@ export class AiChat {
     this.setUpKeyDialog()
     this.setUpResize()
     $('ai-key-link').addEventListener('click', () => this.openKeyDialog())
+    $('thread-back').addEventListener('click', () => this.closeThread())
   }
 
   // --- Book & visibility ------------------------------------------------------------
@@ -78,6 +88,7 @@ export class AiChat {
     this.text = new BookText(doc)
     this.pending = null
     this.active = null
+    this.thread = null
     // An answer still streaming for the previous book keeps going in the
     // background (it's saved there); this book's chat isn't blocked by it.
     this.streaming = null
@@ -104,6 +115,43 @@ export class AiChat {
     }
   }
 
+  // --- Threads ----------------------------------------------------------------------
+
+  /** The turns of the conversation on screen: the main one, or the open thread. */
+  private conversation(): Turn[] {
+    return this.turns.filter((t) => (this.thread === null ? t.threadId === undefined : t.threadId === this.thread))
+  }
+
+  private rootOf(threadId: number): Turn | undefined {
+    return this.turns.find((t) => t.id === threadId)
+  }
+
+  /** Show the side thread on a main-conversation question. */
+  openThread(rootId: number): void {
+    const root = this.rootOf(rootId)
+    if (!root || root.role !== 'user' || root.threadId !== undefined) return
+    this.thread = rootId
+    this.setOpen(true)
+    this.render()
+    this.refreshContext()
+    this.list.scrollTop = this.list.scrollHeight
+    this.input.focus()
+  }
+
+  /** Back to the main conversation, at the question the thread was about. */
+  closeThread(): void {
+    const rootId = this.thread
+    if (rootId === null) return
+    this.thread = null
+    this.render()
+    this.refreshContext()
+    this.list.querySelector(`[data-turn="${rootId}"]`)?.scrollIntoView({ block: 'center' })
+  }
+
+  get inThread(): boolean {
+    return this.thread !== null
+  }
+
   // --- Context ----------------------------------------------------------------------
 
   /** Use a passage for the next question, and put the cursor in the input. */
@@ -114,9 +162,12 @@ export class AiChat {
     this.input.focus()
   }
 
-  /** What the next question will be about. */
+  /** What the next question will be about. In a thread, by default, the same
+   *  place as the question the thread follows up on. */
   private currentAnchor(): Anchor {
     if (this.pending) return this.pending
+    const root = this.thread !== null ? this.rootOf(this.thread) : undefined
+    if (root?.anchor) return root.anchor
     const pages = this.host.visiblePages()
     return { kind: 'view', pages: pages.length ? pages : [1] }
   }
@@ -129,6 +180,16 @@ export class AiChat {
     this.pill.classList.toggle('selection', anchor.kind === 'selection')
     const label = document.createElement('span')
     label.className = 'pill-label'
+    if (this.thread !== null && !this.pending) {
+      // A follow-up: about the same place as the thread's question.
+      label.textContent = anchor.kind === 'selection' ? `¶ ${pageLabel(anchor.pages)}` : pageLabel(anchor.pages)
+      const quote = document.createElement('span')
+      quote.className = 'pill-quote'
+      quote.textContent = anchor.kind === 'selection' ? (anchor.text ?? '') : 'Same pages as the question'
+      this.pill.append(label, quote)
+      this.input.placeholder = 'Ask a follow-up…'
+      return
+    }
     if (anchor.kind === 'selection') {
       label.textContent = `¶ ${pageLabel(anchor.pages)}`
       const quote = document.createElement('span')
@@ -136,7 +197,7 @@ export class AiChat {
       quote.textContent = anchor.text ?? ''
       const clear = document.createElement('button')
       clear.className = 'tool pill-clear'
-      clear.title = 'Use the visible pages instead'
+      clear.title = this.thread !== null ? 'Use the thread’s place instead' : 'Use the visible pages instead'
       clear.setAttribute('aria-label', 'Remove selection')
       clear.append(icon('close'))
       clear.addEventListener('click', () => {
@@ -152,9 +213,13 @@ export class AiChat {
     this.input.placeholder = anchor.kind === 'selection' ? 'Ask about this passage…' : 'Ask about these pages…'
   }
 
-  /** Bring a question into view in the chat (e.g. after clicking its highlight). */
+  /** Bring a question into view in the chat (e.g. after clicking its highlight),
+   *  switching to the thread it's in, or to the main conversation. */
   showTurn(id: number): void {
+    const turn = this.turns.find((t) => t.id === id)
+    if (turn) this.thread = turn.threadId ?? null
     this.setOpen(true)
+    this.refreshContext()
     this.active = id
     this.render()
     const el = this.list.querySelector<HTMLElement>(`[data-turn="${id}"]`)
@@ -165,14 +230,14 @@ export class AiChat {
 
   // --- Asking -----------------------------------------------------------------------
 
-  private async send(question: string, anchor = this.currentAnchor()): Promise<void> {
+  private async send(question: string, anchor = this.currentAnchor(), threadId = this.thread): Promise<void> {
     if (!question.trim() || this.streaming || this.sending || !this.text) return
     // Claimed before the first await, so a second Enter can't send it twice.
     this.sending = true
     const draft = this.input.value
     this.input.value = ''
     try {
-      await this.ask(question, anchor)
+      await this.ask(question, anchor, threadId)
     } catch (err) {
       if (!this.input.value) this.input.value = draft
       this.showStatus(`Couldn't send that: ${err instanceof Error ? err.message : String(err)}`, true)
@@ -182,12 +247,12 @@ export class AiChat {
     }
   }
 
-  private async ask(question: string, anchor: Anchor): Promise<void> {
+  private async ask(question: string, anchor: Anchor, threadId: number | null): Promise<void> {
     const bookId = this.bookId
     const text = this.text!
     if (!(await window.readbuddy.ai.hasKey())) {
       if (!this.input.value) this.input.value = question
-      this.afterKey = () => void this.send(question, anchor)
+      this.afterKey = () => void this.send(question, anchor, threadId)
       this.openKeyDialog()
       return
     }
@@ -211,10 +276,12 @@ export class AiChat {
       book: { title: this.title, chapter },
       anchor,
       question,
-      pages
+      pages,
+      ...(threadId !== null ? { threadId } : {})
     })
     if (this.bookId !== bookId) return // saved in that book's conversation
     const now = Date.now()
+    const inThread = threadId !== null ? { threadId } : {}
     this.turns.push({
       id: started.userTurnId,
       role: 'user',
@@ -222,9 +289,10 @@ export class AiChat {
       anchor,
       createdAt: now,
       inWindow: true,
-      ...(started.recalled.length ? { recalled: started.recalled } : {})
+      ...(started.recalled.length ? { recalled: started.recalled } : {}),
+      ...inThread
     })
-    const answer: Turn = { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now, inWindow: true }
+    const answer: Turn = { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now, inWindow: true, ...inThread }
     this.turns.push(answer)
     this.streaming = { requestId, turn: answer }
     this.pending = null
@@ -299,35 +367,71 @@ export class AiChat {
     if (this.streaming) window.readbuddy.ai.cancel(this.streaming.requestId)
   }
 
-  /** Ask the last question again (after an error). */
+  /** Ask the last question of the conversation on screen again (after an error). */
   private async retry(): Promise<void> {
-    const answer = this.turns[this.turns.length - 1]
-    const question = this.turns[this.turns.length - 2]
+    const conversation = this.conversation()
+    const answer = conversation[conversation.length - 1]
+    const question = conversation[conversation.length - 2]
     if (answer?.role !== 'assistant' || question?.role !== 'user' || !question.anchor) return
+    const threadId = this.thread
     await window.readbuddy.session.deleteTurns(this.bookId, [question.id, answer.id])
-    this.turns.splice(-2, 2)
+    this.turns = this.turns.filter((t) => t !== question && t !== answer)
     this.render()
-    void this.send(question.text, question.anchor)
+    void this.send(question.text, question.anchor, threadId)
   }
 
   // --- Rendering --------------------------------------------------------------------
 
   private render(): void {
-    this.empty.hidden = this.turns.length > 0
-    this.list.hidden = this.turns.length === 0
-    // Older messages moved into memory stay readable, below a divider that says so.
+    const root = this.thread !== null ? this.rootOf(this.thread) : undefined
+    if (this.thread !== null && !root) this.thread = null // its question was deleted
+    const conversation = this.conversation()
+    const showList = conversation.length > 0 || root !== undefined
+    this.empty.hidden = showList
+    this.list.hidden = !showList
+    this.threadBar.hidden = !root
     const items: HTMLElement[] = []
-    const firstLive = this.turns.findIndex((t) => t.inWindow)
-    this.turns.forEach((t, i) => {
+
+    if (root) {
+      // The thread: its question (and answer) at the top, then the follow-ups.
+      const title = $('thread-title')
+      title.replaceChildren()
+      const b = document.createElement('b')
+      b.textContent = 'Thread'
+      title.append(b, ` · ${root.text}`)
+      title.title = root.text
+      // The root's answer is the next main-conversation turn after it.
+      const next = this.turns.slice(this.turns.indexOf(root) + 1).find((t) => t.threadId === undefined)
+      for (const t of next?.role === 'assistant' ? [root, next] : [root]) {
+        const el = this.renderTurn(t)
+        el.classList.add('thread-root')
+        items.push(el)
+      }
+      const divider = document.createElement('div')
+      divider.className = 'memory-divider'
+      divider.textContent = conversation.length ? 'Follow-ups' : 'Ask a follow-up below. It stays in this thread.'
+      items.push(divider)
+    }
+
+    // Older messages moved into memory stay readable, below a divider that says so.
+    const firstLive = conversation.findIndex((t) => t.inWindow)
+    conversation.forEach((t, i) => {
       if (i === firstLive && i > 0) {
         const divider = document.createElement('div')
         divider.className = 'memory-divider'
         divider.textContent = 'Older messages are in memory. Claude recalls them as notes when you come back to those pages.'
         items.push(divider)
       }
-      const el = this.renderTurn(t)
+      // In a thread, a follow-up about the thread's own place doesn't repeat it.
+      const samePlace = root !== undefined && JSON.stringify(t.anchor) === JSON.stringify(root.anchor)
+      const el = this.renderTurn(t, samePlace)
       if (!t.inWindow) el.classList.add('compacted')
       items.push(el)
+      // Main conversation: under each answered question, a way into its thread.
+      const question = conversation[i - 1]
+      if (!root && t.role === 'assistant' && question?.role === 'user' && t.text.trim() && this.streaming?.turn !== t) {
+        items.push(this.threadLink(question))
+      }
     })
     this.list.replaceChildren(...items)
     // Questions about a passage get a highlight in the book.
@@ -347,7 +451,7 @@ export class AiChat {
     this.sendButton.textContent = this.streaming ? 'Stop' : 'Send'
   }
 
-  private renderTurn(turn: Turn): HTMLElement {
+  private renderTurn(turn: Turn, hidePlace = false): HTMLElement {
     const el = document.createElement('div')
     el.className = turn.role === 'user' ? 'turn user' : 'turn msg assistant'
     el.dataset.turn = String(turn.id)
@@ -364,10 +468,10 @@ export class AiChat {
           turn.recalled.map((r) => `• ${pageLabel(r.pages)}${r.passage ? `: “${r.passage.slice(0, 80)}”` : ''}`).join('\n')
         meta.append(mem)
       }
-      if (turn.anchor) meta.append(this.anchorChip(turn))
-      el.append(meta)
+      if (turn.anchor && !hidePlace) meta.append(this.anchorChip(turn))
+      if (meta.childElementCount) el.append(meta)
       // The passage the question is about, quoted (a few lines; click to see all of it).
-      if (turn.anchor?.kind === 'selection' && turn.anchor.text) {
+      if (turn.anchor?.kind === 'selection' && turn.anchor.text && !hidePlace) {
         const quote = document.createElement('blockquote')
         quote.className = 'turn-quote'
         quote.textContent = turn.anchor.text
@@ -384,6 +488,18 @@ export class AiChat {
     }
     this.fillAnswer(el, turn)
     return el
+  }
+
+  /** "Reply in thread", or "3 follow-ups" once the thread has some. */
+  private threadLink(question: Turn): HTMLElement {
+    const replies = this.turns.filter((t) => t.threadId === question.id && t.role === 'user').length
+    const link = document.createElement('button')
+    link.className = 'thread-link'
+    link.classList.toggle('has-replies', replies > 0)
+    link.append(icon('reply'), replies ? `${replies} follow-up${replies === 1 ? '' : 's'}` : 'Reply in thread')
+    link.title = 'Follow up on this answer in a side thread (keeps the main conversation tidy)'
+    link.addEventListener('click', () => this.openThread(question.id))
+    return link
   }
 
   /** "¶ p. 65" for a passage, "pp. 64–65" for what was on screen. Click: go there. */
@@ -424,7 +540,8 @@ export class AiChat {
       const err = document.createElement('div')
       err.className = 'msg-error'
       err.textContent = turn.error
-      if (this.turns[this.turns.length - 1] === turn && !isStreaming) {
+      const conversation = this.conversation()
+      if (conversation[conversation.length - 1] === turn && !isStreaming) {
         const retry = document.createElement('button')
         retry.textContent = 'Try again'
         retry.addEventListener('click', () => void this.retry())
@@ -472,7 +589,9 @@ export class AiChat {
         e.preventDefault()
         if (!this.streaming) submit()
       } else if (e.key === 'Escape') {
-        this.input.blur()
+        // In a thread with nothing typed, Esc goes back to the main conversation.
+        if (this.thread !== null && !this.input.value) this.closeThread()
+        else this.input.blur()
       }
     })
   }

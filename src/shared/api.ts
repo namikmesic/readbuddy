@@ -51,6 +51,8 @@ export interface Turn {
   inWindow: boolean
   /** User turns: memory notes that were recalled into this question. */
   recalled?: { pages: number[]; passage?: string }[]
+  /** Set on turns in a side thread: the id of the main-conversation question it follows up on. */
+  threadId?: number
 }
 
 /** Everything the backend needs to answer one question. */
@@ -61,6 +63,8 @@ export interface AskRequest {
   anchor: Anchor
   question: string
   action?: string
+  /** Ask in the side thread on this main question (its turn id); omit for the main conversation. */
+  threadId?: number
   /** Text of pages that may be relevant. The backend only sends Claude the ones
    *  it hasn't already sent earlier in the conversation. */
   pages: { page: number; text: string }[]

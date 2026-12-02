@@ -5,6 +5,13 @@
 // question). Replaying `content` byte for byte keeps the conversation an
 // unchanged prefix from request to request, which is what makes prompt caching
 // work across a long session.
+//
+// Side threads: a follow-up on one earlier question, kept out of the main
+// conversation. Their turns carry `thread_id` (the main question's id). Claude gets
+// the main conversation as usual, then a short header naming the question the
+// thread is about, then the thread's own turns. So the main prefix (already
+// cached by the last main question) is reused, and the main conversation never
+// sees the thread.
 
 import type Anthropic from '@anthropic-ai/sdk'
 import { app } from 'electron'
@@ -26,6 +33,7 @@ interface Row {
   pages_sent: string | null
   in_window: number
   recalled: string | null
+  thread_id: number | null
 }
 
 const toTurn = (r: Row): Turn => ({
@@ -39,8 +47,21 @@ const toTurn = (r: Row): Turn => ({
     : {}),
   ...(r.action ? { action: r.action } : {}),
   ...(r.error ? { error: r.error } : {}),
-  ...(r.anchor ? { anchor: JSON.parse(r.anchor) as Anchor } : {})
+  ...(r.anchor ? { anchor: JSON.parse(r.anchor) as Anchor } : {}),
+  ...(r.thread_id !== null ? { threadId: r.thread_id } : {})
 })
+
+/** "page 5", "pages 5–7" or "pages 3, 9". */
+export function pageRange(pages: number[]): string {
+  const sorted = [...new Set(pages)].sort((a, b) => a - b)
+  if (sorted.length === 1) return `page ${sorted[0]}`
+  const contiguous = sorted.every((p, i) => i === 0 || p === sorted[i - 1] + 1)
+  return contiguous ? `pages ${sorted[0]}–${sorted[sorted.length - 1]}` : `pages ${sorted.join(', ')}`
+}
+
+/** SQL for "turns Claude sees in this conversation": the main one, plus the thread if any.
+ *  (-1 matches no thread, so for the main conversation it's just `thread_id IS NULL`.) */
+export const IN_CONVERSATION = '(thread_id IS NULL OR thread_id = ?)'
 
 export function loadTurns(bookId: string): Turn[] {
   importLegacyThreads(bookId)
@@ -66,11 +87,12 @@ export function insertTurn(
     content?: string
     pagesSent?: number[]
     recalled?: Recalled[]
+    threadId?: number
   }
 ): number {
   const result = getDb()
     .prepare(
-      'INSERT INTO turns (book_id, role, created_at, text, action, anchor, content, pages_sent, recalled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO turns (book_id, role, created_at, text, action, anchor, content, pages_sent, recalled, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )
     .run(
       bookId,
@@ -81,7 +103,8 @@ export function insertTurn(
       t.anchor ? JSON.stringify(t.anchor) : null,
       t.content ?? null,
       t.pagesSent ? JSON.stringify(t.pagesSent) : null,
-      t.recalled?.length ? JSON.stringify(t.recalled) : null
+      t.recalled?.length ? JSON.stringify(t.recalled) : null,
+      t.threadId ?? null
     )
   return Number(result.lastInsertRowid)
 }
@@ -95,18 +118,32 @@ export function deleteTurns(bookId: string, ids: number[]): void {
   for (const id of ids) stmt.run(bookId, id)
 }
 
-/** Pages whose text is already in the live conversation (so it isn't sent twice). */
-export function pagesInWindow(bookId: string): Set<number> {
+/** Pages whose text is already in the live conversation (so it isn't sent twice).
+ *  In a thread, that's the main conversation's pages plus the thread's own. */
+export function pagesInWindow(bookId: string, threadId?: number): Set<number> {
   const rows = getDb()
-    .prepare("SELECT pages_sent FROM turns WHERE book_id = ? AND role = 'user' AND in_window = 1 AND pages_sent IS NOT NULL")
-    .all(bookId) as unknown as { pages_sent: string }[]
+    .prepare(
+      `SELECT pages_sent FROM turns WHERE book_id = ? AND role = 'user' AND in_window = 1 AND pages_sent IS NOT NULL AND ${IN_CONVERSATION}`
+    )
+    .all(bookId, threadId ?? -1) as unknown as { pages_sent: string }[]
   return new Set(rows.flatMap((r) => JSON.parse(r.pages_sent) as number[]))
 }
 
-/** The live conversation as API messages, oldest first, up to (not including) `beforeId`. */
-export function apiMessages(bookId: string, beforeId: number): Anthropic.Beta.BetaMessageParam[] {
-  const rows = getDb()
-    .prepare('SELECT * FROM turns WHERE book_id = ? AND in_window = 1 AND id < ? ORDER BY id')
+/** The main-conversation question a thread hangs off, or null if `id` isn't one
+ *  (threads only start from main questions, never from inside another thread). */
+export function threadRoot(bookId: string, id: number): Row | null {
+  const row = getDb()
+    .prepare("SELECT * FROM turns WHERE book_id = ? AND id = ? AND role = 'user' AND thread_id IS NULL")
+    .get(bookId, id) as unknown as Row | undefined
+  return row ?? null
+}
+
+/** The live conversation as API messages, oldest first, up to (not including) `beforeId`.
+ *  With `threadId`: the main conversation, then the thread header, then the thread. */
+export function apiMessages(bookId: string, beforeId: number, threadId?: number): Anthropic.Beta.BetaMessageParam[] {
+  const db = getDb()
+  const rows = db
+    .prepare('SELECT * FROM turns WHERE book_id = ? AND in_window = 1 AND thread_id IS NULL AND id < ? ORDER BY id')
     .all(bookId, beforeId) as unknown as Row[]
   const out: Anthropic.Beta.BetaMessageParam[] = []
   // Once compacted, the conversation starts with the running summary. It only
@@ -118,12 +155,56 @@ export function apiMessages(bookId: string, beforeId: number): Anthropic.Beta.Be
       content: `<conversation_summary>\nOur conversation about this book so far, summarized (details of earlier exchanges live in memory notes, recalled when we return to those pages):\n${summary}\n</conversation_summary>`
     })
   }
-  for (const r of rows) {
-    if (r.role === 'user') out.push({ role: 'user', content: r.content ?? r.text })
-    // Failed or empty answers are left out; two user messages in a row are fine.
-    else if (r.text.trim()) out.push({ role: 'assistant', content: r.text })
+  const replay = (list: Row[]): void => {
+    for (const r of list) {
+      if (r.role === 'user') out.push({ role: 'user', content: r.content ?? r.text })
+      // Failed or empty answers are left out; two user messages in a row are fine
+      // (the API joins them into one).
+      else if (r.text.trim()) out.push({ role: 'assistant', content: r.text })
+    }
   }
+  replay(rows)
+  if (threadId === undefined) return out
+
+  const thread = db
+    .prepare('SELECT * FROM turns WHERE book_id = ? AND thread_id = ? AND id < ? ORDER BY id')
+    .all(bookId, threadId, beforeId) as unknown as Row[]
+  out.push({ role: 'user', content: threadHeader(bookId, threadId, thread) })
+  replay(thread.filter((r) => r.in_window === 1))
   return out
+}
+
+/** Tells Claude which earlier exchange the thread follows up on. Built from the
+ *  database rather than stored: it only changes when compaction does (the
+ *  question leaves the live conversation, so its answer gets quoted here), which
+ *  keeps the replayed prefix stable between compactions. */
+function threadHeader(bookId: string, threadId: number, thread: Row[]): string {
+  const root = threadRoot(bookId, threadId)
+  const anchor = root?.anchor ? (JSON.parse(root.anchor) as Anchor) : null
+  const where = !anchor
+    ? ''
+    : anchor.kind === 'selection'
+      ? ` (about the passage on ${pageRange(anchor.pages)})`
+      : ` (while viewing ${pageRange(anchor.pages)})`
+  const lines = [
+    '<side_thread>',
+    'From here on, the reader opened a side thread to follow up on one earlier exchange. This thread stays out of the main conversation; keep your answers focused on it.',
+    `Their earlier question${where}: "${root?.text ?? ''}"`
+  ]
+  if (root?.in_window === 1) {
+    lines.push('Your answer to it is in the conversation above.')
+  } else if (root) {
+    // The question was compacted out of the main conversation: quote the answer.
+    const answer = getDb()
+      .prepare('SELECT role, text FROM turns WHERE book_id = ? AND thread_id IS NULL AND id > ? ORDER BY id LIMIT 1')
+      .get(bookId, root.id) as { role: string; text: string } | undefined
+    if (answer?.role === 'assistant' && answer.text.trim()) lines.push(`Your answer back then:\n<earlier_answer>\n${answer.text}\n</earlier_answer>`)
+  }
+  if (thread.some((r) => r.in_window === 0)) {
+    lines.push('Earlier messages in this thread were saved to memory notes about this place in the book.')
+  }
+  lines.push('</side_thread>')
+  return lines.join('\n')
 }
 
 // --- One-time import of the old per-passage threads (JSON files) ---------------------

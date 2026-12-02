@@ -82,12 +82,7 @@ export function cancel(requestId: string): void {
   running.get(requestId)?.abort()
 }
 
-const pageRange = (pages: number[]): string => {
-  const sorted = [...new Set(pages)].sort((a, b) => a - b)
-  if (sorted.length === 1) return `page ${sorted[0]}`
-  const contiguous = sorted.every((p, i) => i === 0 || p === sorted[i - 1] + 1)
-  return contiguous ? `pages ${sorted[0]}–${sorted[sorted.length - 1]}` : `pages ${sorted.join(', ')}`
-}
+const pageRange = session.pageRange
 
 /** What Claude is sent for a question: recalled memory notes, any page text it
  *  hasn't seen yet, where the reader is (a passage, or the pages on screen), and
@@ -108,12 +103,17 @@ function composeQuestion(req: AskRequest, newPages: { page: number; text: string
   return parts.join('\n\n')
 }
 
-/** Store the question, then stream the answer from the whole live conversation. */
+/** Store the question, then stream the answer from the whole live conversation
+ *  (in a thread: the main conversation, then the thread). */
 export async function ask(req: AskRequest, send: (event: AiEvent) => void): Promise<AskStarted> {
-  const alreadySent = session.pagesInWindow(req.bookId)
+  const threadId = req.threadId
+  if (threadId !== undefined && !session.threadRoot(req.bookId, threadId)) {
+    throw new Error('That question is gone, so there is no thread to reply in.')
+  }
+  const alreadySent = session.pagesInWindow(req.bookId, threadId)
   const newPages = req.pages.filter((p) => p.text.trim() && !alreadySent.has(p.page))
   // The recall hook: anything in memory about this passage or these pages?
-  const recalled = memory.recallFor(req.bookId, req.anchor)
+  const recalled = memory.recallFor(req.bookId, req.anchor, threadId)
   const userTurnId = session.insertTurn(req.bookId, {
     role: 'user',
     text: req.question,
@@ -121,9 +121,10 @@ export async function ask(req: AskRequest, send: (event: AiEvent) => void): Prom
     anchor: req.anchor,
     content: composeQuestion(req, newPages, recalled),
     pagesSent: newPages.map((p) => p.page),
-    recalled
+    recalled,
+    threadId
   })
-  const assistantTurnId = session.insertTurn(req.bookId, { role: 'assistant' })
+  const assistantTurnId = session.insertTurn(req.bookId, { role: 'assistant', threadId })
   session.streamingIds.add(assistantTurnId)
   void stream(req, assistantTurnId, send)
   return {
@@ -169,7 +170,7 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
       max_tokens: 16000,
       // The book's title is part of the (unchanging) system prompt, so it stays cached.
       system: `${SYSTEM_PROMPT}\n\nThe book: ${title}`,
-      messages: session.apiMessages(req.bookId, answerId),
+      messages: session.apiMessages(req.bookId, answerId, req.threadId),
       // Claude decides how much to think; medium effort suits reading questions.
       thinking: { type: 'adaptive' },
       output_config: { effort: 'medium' },
@@ -201,7 +202,7 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
     // How big was the whole prompt? (Uncached + cached-read + cache-written tokens.)
     const u = final.usage
     const promptTokens = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
-    if (promptTokens > memory.COMPACT_AT_TOKENS) void compact(req.bookId, req.book.title, 'auto', send)
+    if (promptTokens > memory.COMPACT_AT_TOKENS) void compact(req.bookId, req.book.title, 'auto', send, req.threadId)
   } catch (err) {
     const { message, needsKey } = describeError(err)
     finish(message)
@@ -214,13 +215,21 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
 const compacting = new Set<string>()
 
 /** Move older turns into memory notes (automatically when the conversation gets
- *  big, or from the menu). The UI is told when it starts and how it went. */
-export async function compact(bookId: string, title: string, mode: 'auto' | 'manual', send: (event: AiEvent) => void): Promise<void> {
+ *  big, or from the menu). The UI is told when it starts and how it went.
+ *  `thread`: the thread being asked in, which stays live. */
+export async function compact(
+  bookId: string,
+  title: string,
+  mode: 'auto' | 'manual',
+  send: (event: AiEvent) => void,
+  thread?: number
+): Promise<void> {
   if (compacting.has(bookId)) return
   // Claimed before any await, so two compactions of one book can't overlap.
   compacting.add(bookId)
   try {
-    const exchanges = mode === 'auto' ? memory.selectForAuto(bookId) : memory.selectForManual(bookId)
+    const keep = { thread, streaming: session.streamingIds }
+    const exchanges = mode === 'auto' ? memory.selectForAuto(bookId, keep) : memory.selectForManual(bookId, keep)
     if (!exchanges.length) {
       if (mode === 'manual') send({ type: 'memory', bookId, state: 'done', notes: 0 })
       return

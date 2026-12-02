@@ -6,7 +6,7 @@ decides what Claude actually gets. No API key or Claude calls here.
 
 | File | Responsibility |
 |---|---|
-| `chat.ts` | `AiChat`: the single per-book conversation UI, composer, streaming, memory status, key dialog, panel resize |
+| `chat.ts` | `AiChat`: the per-book conversation UI (main + side threads), composer, streaming, memory status, key dialog, panel resize |
 | `highlights.ts` | `HighlightLayer` (draws passage highlights, hit-tests clicks) and `anchorFromSelection` |
 | `bookText.ts` | `BookText`: page text in reading order (via `ruler/lines.ts`), chapter name from the PDF outline |
 | `markdown.ts` | `renderMarkdown`: marked + DOMPurify, raw HTML shown as text, links open externally |
@@ -18,6 +18,22 @@ decides what Claude actually gets. No API key or Claude calls here.
 - `ReadingRuler.currentAnchor()`: same shape, from the unit under the ruler (A key).
 - With nothing chosen, `AiChat.currentAnchor()` is `kind: 'view'` with `host.visiblePages()` (max 3).
 - The pill above the input always shows the anchor the next question will use.
+
+## Side threads
+
+- `this.turns` holds every turn of the book; `this.thread` is the open thread's root id
+  (null = main). `conversation()` is the turns on screen; use it (not `this.turns`) for
+  anything per-conversation (retry, "last turn" checks).
+- Main view: under each answered question, `threadLink` ("Reply in thread" / "N follow-ups").
+- Thread view: `#thread-bar` (Back, title), the root question and answer (`.thread-root`), a
+  divider, then the follow-ups. Follow-ups whose anchor equals the root's don't repeat
+  the chip and quote.
+- In a thread, `currentAnchor()` defaults to the root's anchor; a new selection overrides it.
+- `send(question, anchor, threadId)` captures the thread at send time, so switching views
+  while it's sent doesn't misfile the question.
+- `showTurn(id)` (highlight clicks) switches to the conversation the turn is in.
+- Esc (empty input, or not typing) and the back arrow go back to main, scrolled to the root.
+- One answer streams at a time across main and threads.
 
 ## Sending (`AiChat.send` → `ask`)
 

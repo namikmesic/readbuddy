@@ -495,6 +495,10 @@ document.addEventListener('keydown', (e) => {
     hidePopover()
     return
   }
+  if (e.key === 'Escape' && aiChat.isOpen && aiChat.inThread) {
+    aiChat.closeThread()
+    return
+  }
   if (e.key === 'a' || e.key === 'A') {
     askAboutCurrent()
     e.preventDefault()

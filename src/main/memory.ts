@@ -18,6 +18,10 @@
 // Recall (before each question): notes for the same passage, the same pages, then
 // neighbouring pages are injected into the question, unless they're already in
 // the live conversation.
+//
+// Side threads live and die with the main question they follow up on: their
+// exchanges are compacted once that question isn't among the ones kept live, and
+// grouped by anchor like any other exchange, so they land in the same note.
 
 import type Anthropic from '@anthropic-ai/sdk'
 import type { Anchor } from '../shared/api'
@@ -71,18 +75,19 @@ export interface Recalled {
   note: string
 }
 
-/** Notes worth reminding Claude of for a question asked at `anchor`. */
-export function recallFor(bookId: string, anchor: Anchor): Recalled[] {
+/** Notes worth reminding Claude of for a question asked at `anchor` (in thread `threadId`, if any). */
+export function recallFor(bookId: string, anchor: Anchor, threadId?: number): Recalled[] {
   const db = getDb()
   const notes = db.prepare('SELECT * FROM notes WHERE book_id = ?').all(bookId) as unknown as NoteRow[]
   if (!notes.length) return []
 
   // Notes already recalled somewhere in the live conversation (same version) are
-  // still visible to Claude: don't repeat them.
+  // still visible to Claude: don't repeat them. In a thread, Claude sees the main
+  // conversation and the thread; other threads don't count.
   const live = new Set<string>()
   const rows = db
-    .prepare("SELECT recalled FROM turns WHERE book_id = ? AND in_window = 1 AND recalled IS NOT NULL")
-    .all(bookId) as unknown as { recalled: string }[]
+    .prepare('SELECT recalled FROM turns WHERE book_id = ? AND in_window = 1 AND recalled IS NOT NULL AND (thread_id IS NULL OR thread_id = ?)')
+    .all(bookId, threadId ?? -1) as unknown as { recalled: string }[]
   for (const r of rows) for (const n of JSON.parse(r.recalled) as Recalled[]) live.add(`${n.id}@${n.version}`)
 
   const here = anchorKey(anchor).key
@@ -128,12 +133,23 @@ interface TurnRow {
   action: string | null
   anchor: string | null
   content: string | null
+  thread_id: number | null
 }
 
 interface Exchange {
   question: TurnRow
   answers: TurnRow[]
   anchor: Anchor
+  /** Null in the main conversation; otherwise the main question the thread follows up on. */
+  threadId: number | null
+}
+
+/** What compaction must leave alone. */
+export interface Keep {
+  /** The thread a question is being asked in right now (stays live). */
+  thread?: number
+  /** Answers still streaming (they look unanswered, but aren't failed). */
+  streaming: Set<number>
 }
 
 const SUMMARIZER_SYSTEM = `You maintain the memory of a reading companion. A reader has a long conversation with an AI about a book. Older parts of that conversation are being moved out of the AI's context into notes, one note per place in the book (a passage the reader selected, or pages they were viewing).
@@ -147,21 +163,44 @@ Also update the conversation summary: a short overview (under 150 words) of the 
 
 Return every group key exactly as given.`
 
-/** The live conversation as exchanges (a question and its answers), oldest first. */
+/** Live exchanges (a question and its answers), oldest first, main conversation and
+ *  threads mixed. Threads interleave with the main conversation by id, so an answer
+ *  belongs to the latest question *of its own conversation*. */
 function liveExchanges(bookId: string): Exchange[] {
   const rows = getDb()
-    .prepare('SELECT id, role, text, action, anchor, content FROM turns WHERE book_id = ? AND in_window = 1 ORDER BY id')
+    .prepare('SELECT id, role, text, action, anchor, content, thread_id FROM turns WHERE book_id = ? AND in_window = 1 ORDER BY id')
     .all(bookId) as unknown as TurnRow[]
   const exchanges: Exchange[] = []
+  const latest = new Map<number | null, Exchange>()
   for (const r of rows) {
     if (r.role === 'user') {
       const anchor = r.anchor ? (JSON.parse(r.anchor) as Anchor) : ({ kind: 'view', pages: [1] } as Anchor)
-      exchanges.push({ question: r, answers: [], anchor })
-    } else if (exchanges.length) {
-      exchanges[exchanges.length - 1].answers.push(r)
+      const e: Exchange = { question: r, answers: [], anchor, threadId: r.thread_id }
+      exchanges.push(e)
+      latest.set(r.thread_id, e)
+    } else {
+      latest.get(r.thread_id)?.answers.push(r)
     }
   }
   return exchanges
+}
+
+/** Main exchanges to compact (everything but the `keep` most recent), plus thread
+ *  exchanges whose main question isn't staying live, minus what `keep` protects. */
+function select(bookId: string, keepMain: (main: Exchange[]) => number, keep: Keep): Exchange[] {
+  const all = liveExchanges(bookId)
+  const main = all.filter((e) => e.threadId === null)
+  const n = keepMain(main)
+  const compactMain = main.slice(0, main.length - n)
+  const liveRoots = new Set(main.slice(main.length - n).map((e) => e.question.id))
+  const compactThreads = all.filter(
+    (e) =>
+      e.threadId !== null &&
+      !liveRoots.has(e.threadId) &&
+      e.threadId !== keep.thread &&
+      !e.answers.some((a) => keep.streaming.has(a.id))
+  )
+  return [...compactMain, ...compactThreads].sort((a, b) => a.question.id - b.question.id)
 }
 
 /** Only answered exchanges become notes. Failed ones in the compacted range carry
@@ -169,25 +208,29 @@ function liveExchanges(bookId: string): Exchange[] {
  *  always the last one, which both selections keep live.) */
 const answered = (e: Exchange): boolean => e.answers.some((a) => a.text.trim())
 
-/** Automatic compaction: keep the last two exchanges, plus as many more recent
+/** Automatic compaction: keep the last two main exchanges, plus as many more recent
  *  ones as fit in KEEP_CHARS; compact the rest. */
-export function selectForAuto(bookId: string): Exchange[] {
-  const exchanges = liveExchanges(bookId)
+export function selectForAuto(bookId: string, keep: Keep): Exchange[] {
   const size = (e: Exchange): number =>
     (e.question.content ?? e.question.text).length + e.answers.reduce((n, a) => n + a.text.length, 0)
-  let keep = Math.min(2, exchanges.length)
-  let kept = exchanges.slice(exchanges.length - keep).reduce((n, e) => n + size(e), 0)
-  while (keep < exchanges.length && kept + size(exchanges[exchanges.length - keep - 1]) <= KEEP_CHARS) {
-    kept += size(exchanges[exchanges.length - keep - 1])
-    keep++
-  }
-  return exchanges.slice(0, exchanges.length - keep)
+  return select(
+    bookId,
+    (main) => {
+      let n = Math.min(2, main.length)
+      let kept = main.slice(main.length - n).reduce((sum, e) => sum + size(e), 0)
+      while (n < main.length && kept + size(main[main.length - n - 1]) <= KEEP_CHARS) {
+        kept += size(main[main.length - n - 1])
+        n++
+      }
+      return n
+    },
+    keep
+  )
 }
 
-/** "Compact now" from the menu: everything except the last exchange. */
-export function selectForManual(bookId: string): Exchange[] {
-  const exchanges = liveExchanges(bookId)
-  return exchanges.slice(0, Math.max(0, exchanges.length - 1))
+/** "Compact now" from the menu: everything except the last main exchange (and its thread). */
+export function selectForManual(bookId: string, keep: Keep): Exchange[] {
+  return select(bookId, (main) => Math.min(1, main.length), keep)
 }
 
 /** The summarizer's input: each group's place, existing note, and exchanges.
@@ -203,7 +246,8 @@ function summarizerPrompt(title: string, summary: string | null, groups: Map<str
     lines.push(g.existing ? `<existing_note>\n${esc(g.existing.note)}\n</existing_note>` : '<existing_note>(none)</existing_note>')
     for (const e of g.exchanges) {
       const q = e.question.action ? `${e.question.text} [quick action: ${e.question.action}]` : e.question.text
-      lines.push(`<exchange>\n<question>${esc(q)}</question>`)
+      // Follow-ups from a side thread: the reader dug deeper into an earlier answer.
+      lines.push(`<exchange${e.threadId !== null ? ' kind="follow-up"' : ''}>\n<question>${esc(q)}</question>`)
       for (const a of e.answers) if (a.text.trim()) lines.push(`<answer>\n${esc(a.text)}\n</answer>`)
       lines.push('</exchange>')
     }
