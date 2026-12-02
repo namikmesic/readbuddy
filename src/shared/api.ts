@@ -66,6 +66,9 @@ export type AiEvent =
   | { type: 'done'; requestId: string; refused: boolean; servedBy: string }
   | { type: 'error'; requestId: string; message: string; needsKey?: boolean }
 
+/** Appearance: follow the system, or force light / dark. */
+export type Theme = 'system' | 'light' | 'dark'
+
 export type SetKeyResult = { ok: true } | { ok: false; error: string }
 
 /** The API the preload script exposes to the UI as `window.readbuddy`. */
@@ -87,6 +90,13 @@ export interface ReadBuddyApi {
     onEvent(callback: (event: AiEvent) => void): void
   }
 
+  theme: {
+    get(): Promise<Theme>
+    set(theme: Theme): Promise<void>
+    /** Called when the theme changes (e.g. from the View menu). */
+    onChange(callback: (theme: Theme) => void): void
+  }
+
   threads: {
     load(bookId: string): Promise<BookThreads | null>
     save(bookId: string, data: BookThreads): Promise<void>
@@ -104,6 +114,9 @@ export const IPC = {
   aiAsk: 'ai:ask',
   aiCancel: 'ai:cancel',
   aiEvent: 'ai:event',
+  themeGet: 'theme:get',
+  themeSet: 'theme:set',
+  themeChanged: 'theme:changed',
   threadsLoad: 'threads:load',
   threadsSave: 'threads:save'
 } as const

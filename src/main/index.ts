@@ -8,8 +8,9 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { IPC, type AskRequest, type BookThreads, type OpenedBook } from '../shared/api'
+import { IPC, type AskRequest, type BookThreads, type OpenedBook, type Theme } from '../shared/api'
 import * as ai from './ai'
+import { applyTheme, getTheme, setTheme } from './settings'
 import { loadThreads, saveThreads } from './threads'
 
 let mainWindow: BrowserWindow | null = null
@@ -43,10 +44,12 @@ function createWindow(): void {
 
   // In `npm run dev`, electron-vite serves the UI with live reload.
   // Otherwise load the built files from disk.
+  // The saved theme travels in the URL, so the page's very first frame has the right colors.
+  const theme = getTheme()
   if (process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    mainWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}?theme=${theme}`)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
   }
 }
 
@@ -98,7 +101,22 @@ function buildMenu(): void {
       label: 'View',
       // No built-in zoom items here on purpose: Cmd +/- zoom the PDF (handled in the UI),
       // not the whole window.
-      submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'togglefullscreen' }]
+      submenu: [
+        {
+          label: 'Appearance',
+          submenu: (['system', 'light', 'dark'] as Theme[]).map((theme) => ({
+            label: { system: 'Match System', light: 'Light', dark: 'Dark' }[theme],
+            type: 'radio' as const,
+            checked: getTheme() === theme,
+            click: () => changeTheme(theme)
+          }))
+        },
+        { type: 'separator' },
+        { role: 'reload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }
+      ]
     },
     { role: 'windowMenu' }
   ]
@@ -106,6 +124,15 @@ function buildMenu(): void {
 }
 
 ipcMain.handle(IPC.showOpenDialog, () => showOpenDialog())
+
+// Theme: one source of truth here; the menu and the toolbar button both change it.
+function changeTheme(theme: Theme): void {
+  setTheme(theme)
+  buildMenu() // update the radio checkmark
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.themeChanged, theme)
+}
+ipcMain.handle(IPC.themeGet, () => getTheme())
+ipcMain.handle(IPC.themeSet, (_e, theme: Theme) => changeTheme(theme))
 
 // AI: the UI asks, the backend (which holds the API key) talks to Claude and
 // streams the answer back to the window that asked.
@@ -136,6 +163,7 @@ app.on('open-file', (event, path) => {
 })
 
 app.whenReady().then(() => {
+  applyTheme() // before the window exists, so there's no light/dark flash
   buildMenu()
   createWindow()
   app.on('activate', () => {

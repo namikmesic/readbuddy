@@ -10,12 +10,16 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs'
 import 'pdfjs-dist/web/pdf_viewer.css'
 import './styles.css'
-import type { OpenedBook } from '../../shared/api'
+import type { OpenedBook, Theme } from '../../shared/api'
 import { anchorFromSelection, HighlightLayer } from './ai/highlights'
 import { AiPanel, type QuickAction } from './ai/panel'
 import { DEFAULT_RULER, ReadingRuler, type RulerSettings } from './ruler/ruler'
 import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
 import { presetScale, typicalPageSize, type PageSize } from './zoom'
+
+// Theme first, before anything paints (the backend passes the saved one in the URL).
+const initialTheme = new URLSearchParams(location.search).get('theme')
+if (initialTheme === 'light' || initialTheme === 'dark') document.documentElement.dataset.theme = initialTheme
 
 // Parsing happens in a Web Worker (a background thread), so big books don't freeze the UI.
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -410,6 +414,28 @@ document.addEventListener('keydown', (e) => {
   else handled = false
   if (handled) e.preventDefault()
 })
+
+// --- Appearance ----------------------------------------------------------------------
+// The backend applies the theme (Electron's nativeTheme), so the page's light/dark
+// styles, scrollbars and dialogs all follow. This button cycles System → Light → Dark.
+const themeButton = $<HTMLButtonElement>('theme-toggle')
+const THEMES: Record<Theme, { icon: string; label: string; next: Theme }> = {
+  system: { icon: '◐', label: 'Appearance: match system', next: 'light' },
+  light: { icon: '☀︎', label: 'Appearance: light', next: 'dark' },
+  dark: { icon: '☾', label: 'Appearance: dark', next: 'system' }
+}
+let theme: Theme = 'system'
+function showTheme(t: Theme): void {
+  theme = t
+  // 'system' = no attribute: the page follows the OS through color-scheme.
+  if (t === 'system') delete document.documentElement.dataset.theme
+  else document.documentElement.dataset.theme = t
+  themeButton.textContent = THEMES[t].icon
+  themeButton.title = `${THEMES[t].label} (click to change)`
+}
+themeButton.addEventListener('click', () => void window.readbuddy.theme.set(THEMES[theme].next))
+window.readbuddy.theme.onChange(showTheme)
+void window.readbuddy.theme.get().then(showTheme)
 
 // --- Errors ------------------------------------------------------------------
 function showError(message: string): void {

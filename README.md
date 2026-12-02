@@ -47,6 +47,7 @@ npm start -- ~/books/some.pdf  # build, then open a file straight away
 - **Zoom:** ⌘+ / ⌘− (Ctrl on Windows/Linux), ⌘0 for fit width
 - **Select & copy text:** just drag; ⌘C copies
 - **Page layout:** single page or two-page spreads, like an open book (toolbar dropdown)
+- **Appearance:** match system / light / dark (◐ button at the right of the toolbar, or View → Appearance)
 
 ## Reading ruler
 

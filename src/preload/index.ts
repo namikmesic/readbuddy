@@ -5,7 +5,7 @@
 // key. The UI can set or clear it, but never read it back.
 
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type AiEvent, type OpenedBook, type ReadBuddyApi } from '../shared/api'
+import { IPC, type AiEvent, type OpenedBook, type ReadBuddyApi, type Theme } from '../shared/api'
 
 const api: ReadBuddyApi = {
   showOpenDialog: () => ipcRenderer.invoke(IPC.showOpenDialog),
@@ -23,6 +23,14 @@ const api: ReadBuddyApi = {
     cancel: (requestId) => ipcRenderer.send(IPC.aiCancel, requestId),
     onEvent: (callback) => {
       ipcRenderer.on(IPC.aiEvent, (_event, e: AiEvent) => callback(e))
+    }
+  },
+
+  theme: {
+    get: () => ipcRenderer.invoke(IPC.themeGet),
+    set: (theme) => ipcRenderer.invoke(IPC.themeSet, theme),
+    onChange: (callback) => {
+      ipcRenderer.on(IPC.themeChanged, (_event, theme: Theme) => callback(theme))
     }
   },
 

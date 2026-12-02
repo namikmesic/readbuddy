@@ -1,24 +1,18 @@
 :root {
   --toolbar-h: 44px;
-  --bg: #e6e6e9;
-  --bar: #ffffff;
-  --text: #1d1d1f;
-  --muted: #6e6e73;
-  --border: #d2d2d7;
-  --accent: #2f5d8a;
-  --error: #c4001a;
+  /* light-dark(light value, dark value): picked by the color-scheme below. */
+  color-scheme: light dark; /* "System": follow the OS */
+  --bg: light-dark(#e6e6e9, #1c1c1e);
+  --bar: light-dark(#ffffff, #2c2c2e);
+  --text: light-dark(#1d1d1f, #f2f2f7);
+  --muted: light-dark(#6e6e73, #a1a1a6);
+  --border: light-dark(#d2d2d7, #3a3a3c);
+  --accent: light-dark(#2f5d8a, #7fb0e0);
+  --error: light-dark(#c4001a, #ff6b6b);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1c1c1e;
-    --bar: #2c2c2e;
-    --text: #f2f2f7;
-    --muted: #a1a1a6;
-    --border: #3a3a3c;
-    --accent: #7fb0e0;
-    --error: #ff6b6b;
-  }
-}
+/* The Appearance setting overrides the OS (scrollbars and form controls follow too). */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 
@@ -420,3 +414,19 @@ button:disabled { opacity: 0.5; cursor: default; }
 #key-status.error { color: var(--error); }
 #key-input { width: 100%; margin: 4px 0 8px; font-family: ui-monospace, Menlo, monospace; }
 .dialog-buttons { display: flex; gap: 8px; align-items: center; }
+
+/* Markdown extras in answers: tables, quotes, rules, links, headings. */
+.msg.assistant h1, .msg.assistant h2, .msg.assistant h3, .msg.assistant h4,
+.msg.assistant h5, .msg.assistant h6 { margin: 12px 0 4px; font-size: 14px; }
+.msg.assistant > :first-child { margin-top: 0; }
+.msg.assistant blockquote { margin: 0 0 8px; padding: 2px 10px; border-left: 3px solid var(--border); color: var(--muted); }
+.msg.assistant hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+.msg.assistant a { color: var(--accent); }
+.msg.assistant table { border-collapse: collapse; margin: 0 0 8px; font-size: 13px; display: block; overflow-x: auto; }
+.msg.assistant th, .msg.assistant td { border: 1px solid var(--border); padding: 3px 8px; text-align: left; }
+.msg.assistant th { background: var(--bg); }
+.msg.assistant li > p { margin: 0; }
+
+/* Appearance toggle, far right of the toolbar. */
+.theme-toggle { width: 30px; padding: 4px 0; font-size: 15px; line-height: 1; }
+#toolbar > .theme-toggle { margin-left: auto; }
