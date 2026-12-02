@@ -479,6 +479,24 @@ body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user
   font-variant-numeric: tabular-nums;
 }
 .anchor-chip:hover { color: var(--accent); background: var(--tint); border: none; }
+/* The selected passage a question is about, above the question. */
+.turn-quote {
+  margin: 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--hl-active);
+  border-radius: 4px;
+  background: var(--hl);
+  color: var(--text);
+  font-family: Georgia, serif;
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.turn-quote.open { display: block; }
 .turn.flash .bubble, .turn.flash .chip { outline: 2px solid var(--hl-active); outline-offset: 2px; }
 
 /* What the next question will be about. */

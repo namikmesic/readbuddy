@@ -366,6 +366,15 @@ export class AiChat {
       }
       if (turn.anchor) meta.append(this.anchorChip(turn))
       el.append(meta)
+      // The passage the question is about, quoted (a few lines; click to see all of it).
+      if (turn.anchor?.kind === 'selection' && turn.anchor.text) {
+        const quote = document.createElement('blockquote')
+        quote.className = 'turn-quote'
+        quote.textContent = turn.anchor.text
+        quote.title = 'Click to show the whole passage'
+        quote.addEventListener('click', () => quote.classList.toggle('open'))
+        el.append(quote)
+      }
       // (Questions from the old Explain/Simpler/Analogy buttons show their prompt text.)
       const bubble = document.createElement('div')
       bubble.className = 'bubble'
