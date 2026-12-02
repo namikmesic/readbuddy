@@ -13,7 +13,7 @@ import './styles.css'
 import type { OpenedBook, Theme } from '../../shared/api'
 import { anchorFromSelection, HighlightLayer } from './ai/highlights'
 import { fillIcons } from './icons'
-import { AiChat, type QuickAction } from './ai/chat'
+import { AiChat } from './ai/chat'
 import { DEFAULT_RULER, ReadingRuler, type RulerSettings } from './ruler/ruler'
 import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
 import { presetScale, typicalPageSize, type PageSize } from './zoom'
@@ -425,11 +425,10 @@ container.addEventListener('mouseup', () => {
 // Keep the selection alive while clicking the popover's buttons.
 popover.addEventListener('mousedown', (e) => e.preventDefault())
 popover.addEventListener('click', (e) => {
-  const action = (e.target as HTMLElement).closest('button')?.dataset.action
   const selection = window.getSelection()
   const anchor = selection && anchorFromSelection(selection)
-  if (!action || !anchor) return
-  aiChat.askAbout(anchor, action === 'ask' ? null : (action as QuickAction))
+  if (!(e.target as HTMLElement).closest('button') || !anchor) return
+  aiChat.askAbout(anchor)
   selection.removeAllRanges()
   hidePopover()
 })
@@ -443,7 +442,7 @@ function askAboutCurrent(): void {
   const selection = window.getSelection()
   const anchor = (selection && anchorFromSelection(selection)) || (settings.enabled ? ruler.currentAnchor() : null)
   if (anchor) {
-    aiChat.askAbout(anchor, null)
+    aiChat.askAbout(anchor)
     selection?.removeAllRanges()
     hidePopover()
   } else {

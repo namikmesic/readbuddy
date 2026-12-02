@@ -41,6 +41,8 @@ memory `done`, only the `inWindow` flags are refreshed in place. Don't replace
   cloned, so redraws don't re-parse. While streaming, `queueStreamRender` redraws only
   the streaming answer, once per frame.
 - Compacted turns (`inWindow: false`) stay visible, faded, above a divider.
-- User turns show chips: memory (notes recalled), anchor (jumps to the place), quick action.
+- User turns show chips: memory (notes recalled) and anchor (jumps to the place), then the question.
+  There are no canned questions: the selection popover only has **Ask**, which focuses the input.
+  (`turns.action` remains in the DB for questions from older versions.)
 - Highlights: one per distinct passage (deduplicated by rects); clicking one calls `showTurn`.
 - Model output is untrusted: always go through `renderMarkdown`, never `innerHTML`.

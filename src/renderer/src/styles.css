@@ -296,8 +296,6 @@ button:disabled { opacity: 0.5; cursor: default; }
 .msg-error button { font-size: 12px; padding: 1px 8px; }
 
 .composer { flex: none; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); }
-.quick { display: flex; gap: 6px; }
-.quick button { font-size: 12px; padding: 3px 10px; border-radius: 999px; }
 .composer textarea {
   width: 100%;
   resize: vertical;
@@ -325,6 +323,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 #ask-popover[hidden] { display: none !important; }
 #ask-popover button { border: none; padding: 4px 10px; border-radius: 6px; font-size: 12.5px; }
+#ask-popover button { display: inline-flex; align-items: center; gap: 5px; }
+#ask-popover .icon-svg { width: 14px; height: 14px; }
 #ask-popover button:hover { background: var(--bg); }
 
 /* Highlights of passages you asked about; under the ruler's paper, over the page. */

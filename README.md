@@ -76,7 +76,7 @@ How it finds lines: PDFs don't contain lines, only text fragments at coordinates
 
 One continuous conversation per book, docked on the right (sparkle icon, ⌘J / Ctrl+J), like a code editor's chat panel. Every question carries an **anchor**, i.e. where it was asked:
 
-- **a selection:** select text and pick **Explain**, **Simpler**, **Analogy** or **Ask…**; or press **A** to ask about your selection or the text just above the ruler's paper;
+- **a selection:** select text and click **Ask** (then type your question); or press **A** to ask about your selection or the text just above the ruler's paper;
 - **the view:** with nothing selected, the pages on screen.
 
 The line above the input always shows which one the next question will include. Your messages show it as a chip (**¶ p. 65** for a passage, **pp. 64–65** for what was on screen) that jumps back to the place; passages you asked about are highlighted, and clicking a highlight finds the question in the chat. Drag the panel's left edge to resize it (double-click to reset).

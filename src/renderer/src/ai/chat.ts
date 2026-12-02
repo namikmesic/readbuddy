@@ -14,14 +14,6 @@ import { BookText } from './bookText'
 import type { HighlightLayer } from './highlights'
 import { renderMarkdown } from './markdown'
 
-export type QuickAction = 'explain' | 'simpler' | 'analogy'
-
-const ACTIONS: Record<QuickAction, { label: string; prompt: string }> = {
-  explain: { label: 'Explain', prompt: 'Explain this.' },
-  simpler: { label: 'Simpler', prompt: 'Explain this in simpler terms, for someone new to the topic.' },
-  analogy: { label: 'Analogy', prompt: 'Give me an analogy or a concrete example that makes this click.' }
-}
-
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
 
 const pageLabel = (pages: number[]): string => {
@@ -47,7 +39,6 @@ export class AiChat {
   private readonly input = $<HTMLTextAreaElement>('chat-input')
   private readonly sendButton = $<HTMLButtonElement>('chat-send')
   private readonly pill = $<HTMLElement>('context-pill')
-  private readonly quick: HTMLButtonElement[] = []
   private readonly dialog = $<HTMLDialogElement>('key-dialog')
 
   private bookId = ''
@@ -115,13 +106,12 @@ export class AiChat {
 
   // --- Context ----------------------------------------------------------------------
 
-  /** Use a passage for the next question. With an action, ask right away. */
-  askAbout(anchor: Anchor, action: QuickAction | null): void {
+  /** Use a passage for the next question, and put the cursor in the input. */
+  askAbout(anchor: Anchor): void {
     this.pending = anchor
     this.setOpen(true)
     this.refreshContext()
-    if (action) void this.send(ACTIONS[action].prompt, action)
-    else this.input.focus()
+    this.input.focus()
   }
 
   /** What the next question will be about. */
@@ -175,14 +165,14 @@ export class AiChat {
 
   // --- Asking -----------------------------------------------------------------------
 
-  private async send(question: string, action?: QuickAction, anchor = this.currentAnchor()): Promise<void> {
+  private async send(question: string, anchor = this.currentAnchor()): Promise<void> {
     if (!question.trim() || this.streaming || this.sending || !this.text) return
     // Claimed before the first await, so a second Enter can't send it twice.
     this.sending = true
     const draft = this.input.value
     this.input.value = ''
     try {
-      await this.ask(question, action, anchor)
+      await this.ask(question, anchor)
     } catch (err) {
       if (!this.input.value) this.input.value = draft
       this.showStatus(`Couldn't send that: ${err instanceof Error ? err.message : String(err)}`, true)
@@ -192,12 +182,12 @@ export class AiChat {
     }
   }
 
-  private async ask(question: string, action: QuickAction | undefined, anchor: Anchor): Promise<void> {
+  private async ask(question: string, anchor: Anchor): Promise<void> {
     const bookId = this.bookId
     const text = this.text!
     if (!(await window.readbuddy.ai.hasKey())) {
-      if (!this.input.value && !action) this.input.value = question
-      this.afterKey = () => void this.send(question, action, anchor)
+      if (!this.input.value) this.input.value = question
+      this.afterKey = () => void this.send(question, anchor)
       this.openKeyDialog()
       return
     }
@@ -221,7 +211,6 @@ export class AiChat {
       book: { title: this.title, chapter },
       anchor,
       question,
-      ...(action ? { action } : {}),
       pages
     })
     if (this.bookId !== bookId) return // saved in that book's conversation
@@ -233,8 +222,7 @@ export class AiChat {
       anchor,
       createdAt: now,
       inWindow: true,
-      ...(started.recalled.length ? { recalled: started.recalled } : {}),
-      ...(action ? { action } : {})
+      ...(started.recalled.length ? { recalled: started.recalled } : {})
     })
     const answer: Turn = { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now, inWindow: true }
     this.turns.push(answer)
@@ -319,7 +307,7 @@ export class AiChat {
     await window.readbuddy.session.deleteTurns(this.bookId, [question.id, answer.id])
     this.turns.splice(-2, 2)
     this.render()
-    void this.send(question.text, question.action as QuickAction | undefined, question.anchor)
+    void this.send(question.text, question.anchor)
   }
 
   // --- Rendering --------------------------------------------------------------------
@@ -355,10 +343,8 @@ export class AiChat {
       })
       .map((t) => ({ id: t.id, rects: t.anchor!.rects! }))
     this.highlights.setMarks(marks, this.active)
-    // While an answer streams: no quick actions, Send becomes Stop.
-    const busy = Boolean(this.streaming)
-    for (const b of this.quick) b.disabled = busy
-    this.sendButton.textContent = busy ? 'Stop' : 'Send'
+    // While an answer streams, Send becomes Stop.
+    this.sendButton.textContent = this.streaming ? 'Stop' : 'Send'
   }
 
   private renderTurn(turn: Turn): HTMLElement {
@@ -379,19 +365,12 @@ export class AiChat {
         meta.append(mem)
       }
       if (turn.anchor) meta.append(this.anchorChip(turn))
-      if (turn.action && turn.action in ACTIONS) {
-        const action = document.createElement('span')
-        action.className = 'chip'
-        action.textContent = ACTIONS[turn.action as QuickAction].label
-        meta.append(action)
-      }
       el.append(meta)
-      if (!turn.action) {
-        const bubble = document.createElement('div')
-        bubble.className = 'bubble'
-        bubble.textContent = turn.text
-        el.append(bubble)
-      }
+      // (Questions from the old Explain/Simpler/Analogy buttons show their prompt text.)
+      const bubble = document.createElement('div')
+      bubble.className = 'bubble'
+      bubble.textContent = turn.text
+      el.append(bubble)
       return el
     }
     this.fillAnswer(el, turn)
@@ -474,14 +453,6 @@ export class AiChat {
   // --- Composer ---------------------------------------------------------------------
 
   private setUpComposer(): void {
-    const quickRow = $('chat-quick')
-    for (const [key, a] of Object.entries(ACTIONS) as [QuickAction, { label: string; prompt: string }][]) {
-      const b = document.createElement('button')
-      b.textContent = a.label
-      b.addEventListener('click', () => void this.send(a.prompt, key))
-      quickRow.append(b)
-      this.quick.push(b)
-    }
     const submit = (): void => {
       if (this.streaming) return this.stop()
       void this.send(this.input.value)

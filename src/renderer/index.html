@@ -140,7 +140,6 @@
       <div class="composer">
         <div id="memory-status" class="memory-status" hidden aria-live="polite"></div>
         <div id="context-pill" class="context-pill"></div>
-        <div id="chat-quick" class="quick"></div>
         <textarea id="chat-input" rows="2" placeholder="Ask about these pages…"></textarea>
         <div class="composer-row">
           <span class="composer-hint">Enter to send · Shift+Enter for a new line</span>
@@ -151,10 +150,7 @@
 
     <!-- Appears next to a text selection. -->
     <div id="ask-popover" hidden>
-      <button data-action="explain">Explain</button>
-      <button data-action="simpler">Simpler</button>
-      <button data-action="analogy">Analogy</button>
-      <button data-action="ask">Ask…</button>
+      <button data-action="ask" data-icon="sparkles">Ask</button>
     </div>
 
     <dialog id="key-dialog">
