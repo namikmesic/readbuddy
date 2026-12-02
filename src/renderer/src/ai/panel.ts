@@ -58,6 +58,7 @@ export class AiPanel {
   ) {
     window.readbuddy.ai.onEvent((e) => this.onEvent(e))
     $('ai-settings').addEventListener('click', () => this.openKeyDialog())
+    this.setUpResize()
     this.setUpKeyDialog()
   }
 
@@ -224,6 +225,7 @@ export class AiPanel {
     if (!thread) this.chat = null
     // Chat mode widens the panel; the book makes room (and "fit width" re-fits).
     document.body.classList.toggle('ai-chat', Boolean(thread))
+    this.applyWidth()
     $('ai-panel').querySelector<HTMLElement>('.ai-foot')!.hidden = Boolean(thread)
     this.empty.hidden = Boolean(thread) || this.threads.length > 0
     this.highlights.setThreads(this.threads, this.active)
@@ -440,6 +442,75 @@ export class AiPanel {
 
   private focusComposer(): void {
     requestAnimationFrame(() => this.chatView?.input.focus())
+  }
+
+  // --- Resizing ----------------------------------------------------------------------
+  // Drag the panel's left edge. The list and the chat remember their own width;
+  // double-click the edge to go back to the default. The book keeps at least 360px.
+
+  private widthKey(): string {
+    return this.chat ? 'readbuddy.aiWidth.chat' : 'readbuddy.aiWidth.list'
+  }
+
+  private clampWidth(w: number): number {
+    const min = this.chat ? 320 : 220
+    return Math.round(Math.max(min, Math.min(w, window.innerWidth - 360)))
+  }
+
+  /** Use the saved width for the current mode, or the CSS default. */
+  private applyWidth(): void {
+    let saved = 0
+    try {
+      saved = Number(localStorage.getItem(this.widthKey())) || 0
+    } catch {
+      // storage unavailable: defaults are fine
+    }
+    if (saved) document.body.style.setProperty('--ai-w', `${this.clampWidth(saved)}px`)
+    else document.body.style.removeProperty('--ai-w')
+  }
+
+  private setUpResize(): void {
+    const handle = document.createElement('div')
+    handle.className = 'ai-resize'
+    handle.title = 'Drag to resize · double-click to reset'
+    this.panel.append(handle)
+
+    let dragging = false
+    handle.addEventListener('pointerdown', (e) => {
+      dragging = true
+      handle.setPointerCapture(e.pointerId)
+      document.body.classList.add('resizing-panel')
+      e.preventDefault()
+    })
+    handle.addEventListener('pointermove', (e) => {
+      if (!dragging) return
+      // The panel sits at the right edge, so its width is the distance to it.
+      const width = this.clampWidth(window.innerWidth - e.clientX)
+      document.body.style.setProperty('--ai-w', `${width}px`)
+    })
+    const stop = (): void => {
+      if (!dragging) return
+      dragging = false
+      document.body.classList.remove('resizing-panel')
+      const width = parseFloat(document.body.style.getPropertyValue('--ai-w'))
+      try {
+        if (width) localStorage.setItem(this.widthKey(), String(width))
+      } catch {
+        // not remembered; fine
+      }
+    }
+    handle.addEventListener('pointerup', stop)
+    handle.addEventListener('pointercancel', stop)
+    handle.addEventListener('dblclick', () => {
+      try {
+        localStorage.removeItem(this.widthKey())
+      } catch {
+        // ignore
+      }
+      this.applyWidth()
+    })
+    // A smaller window may no longer fit the saved width.
+    window.addEventListener('resize', () => this.applyWidth())
   }
 
   // --- API key dialog -----------------------------------------------------------------

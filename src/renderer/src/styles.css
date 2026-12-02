@@ -494,3 +494,27 @@ button:disabled { opacity: 0.5; cursor: default; }
 .ai-foot .link-button:hover { color: var(--text); text-decoration: none; }
 .chat-head { align-items: center; padding: 6px 6px 6px 4px; }
 .chat-head .tool { flex: none; }
+
+/* Resize handle on the AI panel's left edge: a thin accent line on hover / drag. */
+.ai-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  z-index: 5;
+  cursor: col-resize;
+}
+.ai-resize::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.ai-resize:hover::after, body.resizing-panel .ai-resize::after { opacity: 1; }
+body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user-select: none; }
