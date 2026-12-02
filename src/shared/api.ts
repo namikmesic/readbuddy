@@ -76,7 +76,7 @@ export interface AskStarted {
 export type AiEvent =
   | { type: 'delta'; requestId: string; text: string }
   | { type: 'memory'; bookId: string; state: 'compacting' | 'done' | 'error'; notes?: number; message?: string }
-  | { type: 'done'; requestId: string; refused: boolean; servedBy: string }
+  | { type: 'done'; requestId: string; refused: boolean; servedBy: string; error?: string }
   | { type: 'error'; requestId: string; message: string; needsKey?: boolean }
 
 /** Appearance: follow the system, or force light / dark. */

@@ -135,47 +135,69 @@ export async function ask(req: AskRequest, send: (event: AiEvent) => void): Prom
 
 async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) => void): Promise<void> {
   let text = ''
+  let finished = false
   const finish = (error?: string): void => {
+    if (finished) return
+    finished = true
     session.finishAnswer(answerId, text, error)
     session.streamingIds.delete(answerId)
     running.delete(req.requestId)
   }
-
-  const client = await makeClient()
-  if (!client) {
-    finish('Add your Anthropic API key first.')
-    send({ type: 'error', requestId: req.requestId, message: 'Add your Anthropic API key first.', needsKey: true })
-    return
+  // Registered before the first await, so Stop works from the very start.
+  const handle = {
+    stopped: false,
+    stream: null as { abort(): void } | null,
+    abort(): void {
+      this.stopped = true
+      this.stream?.abort()
+    }
   }
-
-  const title = req.book.title.replace(/[<>]/g, '')
-  const stream = client.beta.messages.stream({
-    model: MODEL,
-    max_tokens: 16000,
-    // The book's title is part of the (unchanging) system prompt, so it stays cached.
-    system: `${SYSTEM_PROMPT}\n\nThe book: ${title}`,
-    messages: session.apiMessages(req.bookId, answerId),
-    // Claude decides how much to think; medium effort suits reading questions.
-    thinking: { type: 'adaptive' },
-    output_config: { effort: 'medium' },
-    // Cache the conversation so far: each request rereads it at ~10% of the price.
-    cache_control: { type: 'ephemeral' },
-    // If a safety filter declines the request, the API retries it on a fallback model.
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default'
-  })
-  running.set(req.requestId, stream)
-
-  stream.on('text', (delta) => {
-    text += delta
-    send({ type: 'delta', requestId: req.requestId, text: delta })
-  })
+  running.set(req.requestId, handle)
 
   try {
+    const client = await makeClient()
+    if (handle.stopped) throw new Anthropic.APIUserAbortError()
+    if (!client) {
+      finish('Add your Anthropic API key first.')
+      send({ type: 'error', requestId: req.requestId, message: 'Add your Anthropic API key first.', needsKey: true })
+      return
+    }
+
+    const title = req.book.title.replace(/[<>]/g, '')
+    const stream = client.beta.messages.stream({
+      model: MODEL,
+      max_tokens: 16000,
+      // The book's title is part of the (unchanging) system prompt, so it stays cached.
+      system: `${SYSTEM_PROMPT}\n\nThe book: ${title}`,
+      messages: session.apiMessages(req.bookId, answerId),
+      // Claude decides how much to think; medium effort suits reading questions.
+      thinking: { type: 'adaptive' },
+      output_config: { effort: 'medium' },
+      // Cache the conversation so far: each request rereads it at ~10% of the price.
+      cache_control: { type: 'ephemeral' },
+      // If a safety filter declines the request, the API retries it on a fallback model.
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default'
+    })
+    handle.stream = stream
+
+    stream.on('text', (delta) => {
+      text += delta
+      send({ type: 'delta', requestId: req.requestId, text: delta })
+    })
+
     const final = await stream.finalMessage()
     const refused = final.stop_reason === 'refusal'
-    finish(refused && !text ? 'Claude declined to answer this one.' : undefined)
-    send({ type: 'done', requestId: req.requestId, refused, servedBy: final.model })
+    const error =
+      refused && !text
+        ? 'Claude declined to answer this one.'
+        : final.stop_reason === 'max_tokens'
+          ? text
+            ? 'The answer was cut off (too long).'
+            : 'Claude ran out of room while thinking. Try a narrower question.'
+          : undefined
+    finish(error)
+    send({ type: 'done', requestId: req.requestId, refused, servedBy: final.model, ...(error ? { error } : {}) })
     // How big was the whole prompt? (Uncached + cached-read + cache-written tokens.)
     const u = final.usage
     const promptTokens = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
@@ -195,19 +217,20 @@ const compacting = new Set<string>()
  *  big, or from the menu). The UI is told when it starts and how it went. */
 export async function compact(bookId: string, title: string, mode: 'auto' | 'manual', send: (event: AiEvent) => void): Promise<void> {
   if (compacting.has(bookId)) return
-  const exchanges = mode === 'auto' ? memory.selectForAuto(bookId) : memory.selectForManual(bookId)
-  if (!exchanges.length) {
-    if (mode === 'manual') send({ type: 'memory', bookId, state: 'done', notes: 0 })
-    return
-  }
-  const client = await makeClient()
-  if (!client) {
-    send({ type: 'memory', bookId, state: 'error', message: 'Add your Anthropic API key first.' })
-    return
-  }
+  // Claimed before any await, so two compactions of one book can't overlap.
   compacting.add(bookId)
-  send({ type: 'memory', bookId, state: 'compacting' })
   try {
+    const exchanges = mode === 'auto' ? memory.selectForAuto(bookId) : memory.selectForManual(bookId)
+    if (!exchanges.length) {
+      if (mode === 'manual') send({ type: 'memory', bookId, state: 'done', notes: 0 })
+      return
+    }
+    const client = await makeClient()
+    if (!client) {
+      send({ type: 'memory', bookId, state: 'error', message: 'Add your Anthropic API key first.' })
+      return
+    }
+    send({ type: 'memory', bookId, state: 'compacting' })
     const notes = await memory.compactExchanges(client, NOTES_MODEL, bookId, title, exchanges)
     send({ type: 'memory', bookId, state: 'done', notes })
   } catch (err) {

@@ -196,14 +196,6 @@ export class ReadingRuler {
     return { kind: 'selection', pages: [cur.page], text: unit.text, rects }
   }
 
-  /** Text under the ruler. */
-  currentText(): string {
-    if (!this.cur) return ''
-    return this.group(this.cur)
-      .map((u) => u.text)
-      .join(' ')
-  }
-
   next(): Promise<void> {
     return this.enqueue(() => this.step(+1, false))
   }
@@ -372,6 +364,8 @@ export class ReadingRuler {
 
   private async step(dir: 1 | -1, paragraph: boolean): Promise<void> {
     if (!this.doc) return
+    // Unit indexes depend on the step mode; if it changes mid-step, this step is moot.
+    const mode = this.settings.step
     // Scrolled away from the ruler yourself? Start again from what's on screen.
     if (!this.cur || (this.userScrolled && !this.isOnScreen(this.cur))) {
       const target = await this.firstVisibleUnit()
@@ -402,6 +396,7 @@ export class ReadingRuler {
         break
       }
     }
+    if (this.settings.step !== mode) return
     this.moveTo({ page, unit }, true)
   }
 
@@ -537,7 +532,6 @@ export class ReadingRuler {
     const top = c.scrollTop - c.clientHeight
     const bottom = c.scrollTop + c.clientHeight * 2
     this.pageBoxes = []
-    this.blurred.clear()
     for (const page of [...near].sort((a, b) => a - b)) {
       const div = this.viewer.getPageView(page - 1)?.div
       if (!div) continue

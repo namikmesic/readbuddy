@@ -164,7 +164,9 @@ function liveExchanges(bookId: string): Exchange[] {
   return exchanges
 }
 
-/** Only answered exchanges get compacted (never one still streaming or failed). */
+/** Only answered exchanges become notes. Failed ones in the compacted range carry
+ *  nothing worth keeping: they just leave the window. (A streaming exchange is
+ *  always the last one, which both selections keep live.) */
 const answered = (e: Exchange): boolean => e.answers.some((a) => a.text.trim())
 
 /** Automatic compaction: keep the last two exchanges, plus as many more recent
@@ -179,13 +181,13 @@ export function selectForAuto(bookId: string): Exchange[] {
     kept += size(exchanges[exchanges.length - keep - 1])
     keep++
   }
-  return exchanges.slice(0, exchanges.length - keep).filter(answered)
+  return exchanges.slice(0, exchanges.length - keep)
 }
 
 /** "Compact now" from the menu: everything except the last exchange. */
 export function selectForManual(bookId: string): Exchange[] {
   const exchanges = liveExchanges(bookId)
-  return exchanges.slice(0, Math.max(0, exchanges.length - 1)).filter(answered)
+  return exchanges.slice(0, Math.max(0, exchanges.length - 1))
 }
 
 /** The summarizer's input: each group's place, existing note, and exchanges.
@@ -240,10 +242,22 @@ export async function compactExchanges(
 ): Promise<number> {
   if (!exchanges.length) return 0
   const db = getDb()
+  const retire = db.prepare('UPDATE turns SET in_window = 0 WHERE book_id = ? AND id = ?')
+  const turnIdsOf = (list: Exchange[]): number[] => list.flatMap((e) => [e.question.id, ...e.answers.map((a) => a.id)])
+  const failed = turnIdsOf(exchanges.filter((e) => !answered(e)))
+
+  // Nothing answered: just let the failed questions go, no notes to write.
+  const useful = exchanges.filter(answered)
+  if (!useful.length) {
+    db.exec('BEGIN')
+    for (const id of failed) retire.run(bookId, id)
+    db.exec('COMMIT')
+    return 0
+  }
 
   // Group by anchor, with each anchor's existing note.
   const groups = new Map<string, { kind: 'passage' | 'pages'; anchor: Anchor; exchanges: Exchange[]; existing?: NoteRow }>()
-  for (const e of exchanges) {
+  for (const e of useful) {
     const { key, kind } = anchorKey(e.anchor)
     if (!groups.has(key)) {
       const existing = db.prepare('SELECT * FROM notes WHERE book_id = ? AND key = ?').get(bookId, key) as unknown as NoteRow | undefined
@@ -279,11 +293,11 @@ export async function compactExchanges(
      ON CONFLICT (book_id, key) DO UPDATE SET
        pages = excluded.pages, note = excluded.note, source_turns = excluded.source_turns, updated_at = excluded.updated_at`
   )
-  const retire = db.prepare('UPDATE turns SET in_window = 0 WHERE book_id = ? AND id = ?')
   db.exec('BEGIN')
   try {
+    for (const id of failed) retire.run(bookId, id)
     for (const [key, g] of groups) {
-      const turnIds = g.exchanges.flatMap((e) => [e.question.id, ...e.answers.map((a) => a.id)])
+      const turnIds = turnIdsOf(g.exchanges)
       const sources = [...(g.existing ? (JSON.parse(g.existing.source_turns) as number[]) : []), ...turnIds]
       const pages = [...new Set([...(g.existing ? (JSON.parse(g.existing.pages) as number[]) : []), ...g.anchor.pages])].sort((a, b) => a - b)
       upsert.run(

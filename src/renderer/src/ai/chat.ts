@@ -58,6 +58,10 @@ export class AiChat {
   private pending: Anchor | null = null
   /** The answer being streamed, if any (one at a time). */
   private streaming: { requestId: string; turn: Turn } | null = null
+  /** A question is being prepared (page text, storing it): blocks a second send. */
+  private sending = false
+  /** Rendered answers, so a redraw doesn't re-parse every Markdown answer. */
+  private rendered = new Map<number, { text: string; html: DocumentFragment }>()
   private renderQueued = false
   private active: number | null = null
   private afterKey: (() => void) | null = null
@@ -83,7 +87,14 @@ export class AiChat {
     this.text = new BookText(doc)
     this.pending = null
     this.active = null
-    this.turns = await window.readbuddy.session.load(bookId)
+    // An answer still streaming for the previous book keeps going in the
+    // background (it's saved there); this book's chat isn't blocked by it.
+    this.streaming = null
+    this.rendered.clear()
+    this.turns = []
+    const turns = await window.readbuddy.session.load(bookId)
+    if (this.bookId !== bookId) return // another book was opened meanwhile
+    this.turns = turns
     this.render()
     this.refreshContext()
     this.list.scrollTop = this.list.scrollHeight
@@ -165,8 +176,27 @@ export class AiChat {
   // --- Asking -----------------------------------------------------------------------
 
   private async send(question: string, action?: QuickAction, anchor = this.currentAnchor()): Promise<void> {
-    if (!question.trim() || this.streaming || !this.text) return
+    if (!question.trim() || this.streaming || this.sending || !this.text) return
+    // Claimed before the first await, so a second Enter can't send it twice.
+    this.sending = true
+    const draft = this.input.value
+    this.input.value = ''
+    try {
+      await this.ask(question, action, anchor)
+    } catch (err) {
+      if (!this.input.value) this.input.value = draft
+      this.showStatus(`Couldn't send that: ${err instanceof Error ? err.message : String(err)}`, true)
+    } finally {
+      this.sending = false
+      this.render()
+    }
+  }
+
+  private async ask(question: string, action: QuickAction | undefined, anchor: Anchor): Promise<void> {
+    const bookId = this.bookId
+    const text = this.text!
     if (!(await window.readbuddy.ai.hasKey())) {
+      if (!this.input.value && !action) this.input.value = question
       this.afterKey = () => void this.send(question, action, anchor)
       this.openKeyDialog()
       return
@@ -179,20 +209,22 @@ export class AiChat {
     const offer = anchor.kind === 'selection' ? [first - 1, ...anchor.pages] : anchor.pages
     const pageNumbers = [...new Set(offer)].filter((p) => p >= 1).sort((a, b) => a - b)
     const [pages, chapter] = await Promise.all([
-      Promise.all(pageNumbers.map(async (page) => ({ page, text: await this.text!.pageText(page) }))),
-      this.text.chapter(first)
+      Promise.all(pageNumbers.map(async (page) => ({ page, text: await text.pageText(page) }))),
+      text.chapter(first)
     ])
+    if (this.bookId !== bookId) return
 
     const requestId = crypto.randomUUID()
     const started = await window.readbuddy.ai.ask({
       requestId,
-      bookId: this.bookId,
+      bookId,
       book: { title: this.title, chapter },
       anchor,
       question,
       ...(action ? { action } : {}),
       pages
     })
+    if (this.bookId !== bookId) return // saved in that book's conversation
     const now = Date.now()
     this.turns.push({
       id: started.userTurnId,
@@ -209,7 +241,6 @@ export class AiChat {
     this.streaming = { requestId, turn: answer }
     this.pending = null
     this.active = anchor.kind === 'selection' ? started.userTurnId : this.active
-    this.input.value = ''
     this.render()
     this.refreshContext()
     this.list.scrollTop = this.list.scrollHeight
@@ -225,27 +256,29 @@ export class AiChat {
 
   private memoryTimer: ReturnType<typeof setTimeout> | undefined
 
-  private async onMemory(e: Extract<AiEvent, { type: 'memory' }>): Promise<void> {
-    if (e.bookId !== this.bookId) return
+  /** The status line above the composer. Hides itself after a few seconds unless `sticky`. */
+  private showStatus(message: string, error: boolean, sticky = false): void {
     const status = $('memory-status')
     clearTimeout(this.memoryTimer)
     status.hidden = false
-    status.classList.toggle('error', e.state === 'error')
-    if (e.state === 'compacting') {
-      status.textContent = 'Saving older messages to memory…'
-      return
-    }
-    if (e.state === 'error') {
-      status.textContent = `Couldn't save to memory: ${e.message ?? 'unknown error'}`
-    } else {
-      status.textContent = e.notes ? `Saved ${e.notes} note${e.notes === 1 ? '' : 's'} to memory.` : 'Nothing older to save to memory yet.'
-      // Which turns are now in memory changed: reload them.
-      if (e.notes && !this.streaming) {
-        this.turns = await window.readbuddy.session.load(this.bookId)
-        this.render()
-      }
-    }
-    this.memoryTimer = setTimeout(() => (status.hidden = true), 5000)
+    status.classList.toggle('error', error)
+    status.textContent = message
+    if (!sticky) this.memoryTimer = setTimeout(() => (status.hidden = true), 5000)
+  }
+
+  private async onMemory(e: Extract<AiEvent, { type: 'memory' }>): Promise<void> {
+    if (e.bookId !== this.bookId) return
+    if (e.state === 'compacting') return this.showStatus('Saving older messages to memory…', false, true)
+    if (e.state === 'error') return this.showStatus(`Couldn't save to memory: ${e.message ?? 'unknown error'}`, true)
+    this.showStatus(e.notes ? `Saved ${e.notes} note${e.notes === 1 ? '' : 's'} to memory.` : 'Nothing older to save to memory yet.', false)
+    // Which turns are in memory changed. Update just that flag on the turns we
+    // have, so an answer streaming (or being sent) right now isn't replaced.
+    const bookId = this.bookId
+    const fresh = await window.readbuddy.session.load(bookId)
+    if (this.bookId !== bookId) return
+    const inWindow = new Map(fresh.map((t) => [t.id, t.inWindow]))
+    for (const t of this.turns) t.inWindow = inWindow.get(t.id) ?? t.inWindow
+    this.render()
   }
 
   private onEvent(e: AiEvent): void {
@@ -262,7 +295,8 @@ export class AiChat {
     }
     this.streaming = null
     if (e.type === 'done') {
-      if (e.refused && !turn.text) turn.error = 'Claude declined to answer this one.'
+      if (e.error) turn.error = e.error
+      else if (e.refused && !turn.text) turn.error = 'Claude declined to answer this one.'
     } else {
       turn.error = e.message
       if (e.needsKey) {
@@ -390,7 +424,7 @@ export class AiChat {
   private fillAnswer(el: HTMLElement, turn: Turn): void {
     const isStreaming = this.streaming?.turn === turn
     el.replaceChildren()
-    if (turn.text) el.append(renderMarkdown(turn.text))
+    if (turn.text) el.append(this.markdown(turn))
     if (isStreaming && !turn.text) {
       const thinking = document.createElement('span')
       thinking.className = 'thinking'
@@ -410,6 +444,16 @@ export class AiChat {
       }
       el.append(err)
     }
+  }
+
+  /** An answer's Markdown as HTML, parsed once per version of its text. */
+  private markdown(turn: Turn): DocumentFragment {
+    let cached = this.rendered.get(turn.id)
+    if (cached?.text !== turn.text) {
+      cached = { text: turn.text, html: renderMarkdown(turn.text) }
+      this.rendered.set(turn.id, cached)
+    }
+    return cached.html.cloneNode(true) as DocumentFragment
   }
 
   /** Streaming: redraw just the answer being written, at most once per frame. */

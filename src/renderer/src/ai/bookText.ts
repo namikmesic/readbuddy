@@ -30,18 +30,10 @@ export class BookText {
           .trim()
       })
       this.pages.set(page, text)
+      // Don't cache a failure: the next question tries again.
+      text.catch(() => this.pages.delete(page))
     }
     return text
-  }
-
-  /** The passage's page plus one page either side. */
-  async context(page: number): Promise<{ page: number; text: string }[]> {
-    const out: { page: number; text: string }[] = []
-    for (let p = Math.max(1, page - 1); p <= Math.min(this.doc.numPages, page + 1); p++) {
-      const text = await this.pageText(p)
-      if (text) out.push({ page: p, text })
-    }
-    return out
   }
 
   /** "Chapter › Section" for a page, from the PDF's table of contents (if it has one). */

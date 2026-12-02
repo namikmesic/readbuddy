@@ -14,9 +14,14 @@ import { applyTheme, getTheme, setTheme } from './settings'
 import * as session from './session'
 
 let mainWindow: BrowserWindow | null = null
+/** The window's page is loaded and listening for books. */
+let windowReady = false
+/** Books asked for before the window could take them (launch, macOS Open With). */
+const pendingBooks: string[] = []
 
 function createWindow(): void {
-  mainWindow = new BrowserWindow({
+  windowReady = false
+  const win = (mainWindow = new BrowserWindow({
     width: 1100,
     height: 900,
     show: false, // shown once ready, avoids a white flash
@@ -29,17 +34,28 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true
     }
+  }))
+
+  win.once('ready-to-show', () => win.show())
+  // macOS keeps the app running with no window: forget it, so nothing uses a dead one.
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null
+      windowReady = false
+    }
+  })
+  // Reloading: not listening again until the page says so.
+  win.webContents.on('did-start-loading', () => {
+    if (mainWindow === win) windowReady = false
   })
 
-  mainWindow.once('ready-to-show', () => mainWindow?.show())
-
   // Links inside a PDF (http://...) open in the real browser, never inside our window.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) shell.openExternal(url)
     return { action: 'deny' }
   })
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (url !== mainWindow?.webContents.getURL()) event.preventDefault()
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url !== win.webContents.getURL()) event.preventDefault()
   })
 
   // In `npm run dev`, electron-vite serves the UI with live reload.
@@ -47,18 +63,24 @@ function createWindow(): void {
   // The saved theme travels in the URL, so the page's very first frame has the right colors.
   const theme = getTheme()
   if (process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}?theme=${theme}`)
+    win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}?theme=${theme}`)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
+    win.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
   }
 }
 
 async function openBook(path: string): Promise<void> {
-  if (!mainWindow) return
+  if (!mainWindow || !windowReady) {
+    // Sent once the page is listening (see rendererReady).
+    pendingBooks.push(path)
+    if (!mainWindow && app.isReady()) createWindow()
+    return
+  }
+  const win = mainWindow
   try {
     const data = await readFile(path)
     const book: OpenedBook = { name: basename(path), path, data: new Uint8Array(data) }
-    mainWindow.webContents.send(IPC.bookOpened, book)
+    if (!win.isDestroyed()) win.webContents.send(IPC.bookOpened, book)
     app.addRecentDocument(path)
   } catch (err) {
     dialog.showErrorBox('Could not open file', `${path}\n\n${String(err)}`)
@@ -66,6 +88,7 @@ async function openBook(path: string): Promise<void> {
 }
 
 async function showOpenDialog(): Promise<void> {
+  if (!mainWindow) createWindow()
   if (!mainWindow) return
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile'],
@@ -187,19 +210,23 @@ ipcMain.handle(IPC.aiCompact, (e, bookId: string, title: string) => {
 ipcMain.handle(IPC.sessionLoad, (_e, bookId: string) => session.loadTurns(bookId))
 ipcMain.handle(IPC.sessionDeleteTurns, (_e, bookId: string, ids: number[]) => session.deleteTurns(bookId, ids))
 
-// The UI tells us when it's listening, so a book from the command line isn't sent too early.
-ipcMain.once(IPC.rendererReady, () => {
-  const path = pdfFromCommandLine()
-  if (path) openBook(path)
+// The UI tells us when it's listening, so books (command line, Open With) aren't sent too early.
+ipcMain.on(IPC.rendererReady, (e) => {
+  if (e.sender !== mainWindow?.webContents) return
+  windowReady = true
+  for (const path of pendingBooks.splice(0)) void openBook(path)
 })
 
-// macOS: "Open With → ReadBuddy" or dropping a file on the Dock icon.
+// macOS: "Open With → ReadBuddy" or dropping a file on the Dock icon. This can
+// arrive before the app is ready (launched by opening a file): it's queued.
 app.on('open-file', (event, path) => {
   event.preventDefault()
-  if (app.isReady()) openBook(path)
+  void openBook(path)
 })
 
 app.whenReady().then(() => {
+  const fromCommandLine = pdfFromCommandLine()
+  if (fromCommandLine) pendingBooks.push(fromCommandLine)
   applyTheme() // before the window exists, so there's no light/dark flash
   buildMenu()
   createWindow()

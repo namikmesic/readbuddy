@@ -7,8 +7,6 @@
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 
-export type ZoomMode = 'page-width' | 'page-fit' | 'custom'
-
 export interface PageSize {
   width: number
   height: number

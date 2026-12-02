@@ -52,9 +52,22 @@ export function loadBookState(fingerprint: string): Partial<BookState> | null {
   return read<BookState>(bookKey(fingerprint))
 }
 
-let pending: ReturnType<typeof setTimeout> | undefined
-/** Debounced: called on every scroll/ruler move, written at most twice a second. */
+const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; state: BookState }>()
+/** Debounced per book: called on every scroll/ruler move, written at most twice a second. */
 export function saveBookState(fingerprint: string, state: BookState): void {
-  clearTimeout(pending)
-  pending = setTimeout(() => write(bookKey(fingerprint), state), 500)
+  clearTimeout(pending.get(fingerprint)?.timer)
+  const timer = setTimeout(() => {
+    pending.delete(fingerprint)
+    write(bookKey(fingerprint), state)
+  }, 500)
+  pending.set(fingerprint, { timer, state })
 }
+
+// Closing or quitting: write what's still waiting.
+window.addEventListener('pagehide', () => {
+  for (const [fingerprint, { timer, state }] of pending) {
+    clearTimeout(timer)
+    write(bookKey(fingerprint), state)
+  }
+  pending.clear()
+})
