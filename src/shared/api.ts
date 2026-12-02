@@ -47,6 +47,10 @@ export interface Turn {
   /** User turns: where the question was asked. */
   anchor?: Anchor
   createdAt: number
+  /** False once compacted: Claude now sees it only through memory notes. */
+  inWindow: boolean
+  /** User turns: memory notes that were recalled into this question. */
+  recalled?: { pages: number[]; passage?: string }[]
 }
 
 /** Everything the backend needs to answer one question. */
@@ -65,10 +69,13 @@ export interface AskRequest {
 export interface AskStarted {
   userTurnId: number
   assistantTurnId: number
+  /** Memory notes the recall hook brought into this question. */
+  recalled: { pages: number[]; passage?: string }[]
 }
 
 export type AiEvent =
   | { type: 'delta'; requestId: string; text: string }
+  | { type: 'memory'; bookId: string; state: 'compacting' | 'done' | 'error'; notes?: number; message?: string }
   | { type: 'done'; requestId: string; refused: boolean; servedBy: string }
   | { type: 'error'; requestId: string; message: string; needsKey?: boolean }
 
@@ -95,6 +102,8 @@ export interface ReadBuddyApi {
     /** Store the question and start answering; the answer streams back through onEvent. */
     ask(request: AskRequest): Promise<AskStarted>
     cancel(requestId: string): void
+    /** Move older turns into memory notes now (normally automatic). */
+    compact(bookId: string, title: string): Promise<void>
     onEvent(callback: (event: AiEvent) => void): void
   }
 
@@ -124,6 +133,7 @@ export const IPC = {
   aiClearKey: 'ai:clear-key',
   aiAsk: 'ai:ask',
   aiCancel: 'ai:cancel',
+  aiCompact: 'ai:compact',
   aiEvent: 'ai:event',
   themeGet: 'theme:get',
   themeSet: 'theme:set',

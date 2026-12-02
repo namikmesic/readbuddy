@@ -24,7 +24,29 @@ const MIGRATIONS: string[] = [
      pages_sent  TEXT,                         -- JSON: page numbers whose text this turn sent
      in_window   INTEGER NOT NULL DEFAULT 1    -- still in the live context (compaction clears it)
    );
-   CREATE INDEX turns_by_book ON turns (book_id, id);`
+   CREATE INDEX turns_by_book ON turns (book_id, id);`,
+
+  // 2: memory. When the conversation is compacted, older turns become one evolving
+  // note per anchor (a passage, or a set of pages viewed), plus a running summary.
+  `CREATE TABLE notes (
+     id            INTEGER PRIMARY KEY,
+     book_id       TEXT    NOT NULL,
+     key           TEXT    NOT NULL,          -- which anchor: 'passage:65:<hash>' or 'pages:64-65'
+     kind          TEXT    NOT NULL,          -- 'passage' | 'pages'
+     pages         TEXT    NOT NULL,          -- JSON: page numbers the note is about
+     passage       TEXT,                      -- the passage text (passage notes)
+     rects         TEXT,                      -- JSON: where the passage is on the page
+     note          TEXT    NOT NULL,          -- the note itself
+     source_turns  TEXT    NOT NULL,          -- JSON: ids of the turns it was written from
+     updated_at    INTEGER NOT NULL,
+     UNIQUE (book_id, key)
+   );
+   CREATE TABLE session_state (
+     book_id     TEXT PRIMARY KEY,
+     summary     TEXT NOT NULL,               -- running summary of everything compacted
+     updated_at  INTEGER NOT NULL
+   );
+   ALTER TABLE turns ADD COLUMN recalled TEXT; -- JSON: notes injected into this question`
 ]
 
 let db: DatabaseSync | null = null

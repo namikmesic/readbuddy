@@ -25,6 +25,7 @@ const api: ReadBuddyApi = {
     clearKey: () => ipcRenderer.invoke(IPC.aiClearKey),
     ask: (request) => ipcRenderer.invoke(IPC.aiAsk, request),
     cancel: (requestId) => ipcRenderer.send(IPC.aiCancel, requestId),
+    compact: (bookId, title) => ipcRenderer.invoke(IPC.aiCompact, bookId, title),
     onEvent: (callback) => {
       ipcRenderer.on(IPC.aiEvent, (_event, e: AiEvent) => callback(e))
     }

@@ -400,6 +400,7 @@ aiChat.onOpenChange = (open) => {
 aiToggle.addEventListener('click', () => aiChat.setOpen(!aiChat.isOpen))
 window.readbuddy.onCommand((command) => {
   if (command === 'ai-settings') aiChat.openKeyDialog()
+  if (command === 'ai-compact') aiChat.compactNow()
 })
 
 // A small "Explain / Simpler / Analogy / Ask…" bar appears next to a text selection.

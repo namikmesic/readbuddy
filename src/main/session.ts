@@ -12,6 +12,7 @@ import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Anchor, Turn } from '../shared/api'
 import { getDb } from './db'
+import { sessionSummary, type Recalled } from './memory'
 
 interface Row {
   id: number
@@ -24,6 +25,7 @@ interface Row {
   content: string | null
   pages_sent: string | null
   in_window: number
+  recalled: string | null
 }
 
 const toTurn = (r: Row): Turn => ({
@@ -31,6 +33,10 @@ const toTurn = (r: Row): Turn => ({
   role: r.role,
   text: r.text,
   createdAt: r.created_at,
+  inWindow: r.in_window === 1,
+  ...(r.recalled
+    ? { recalled: (JSON.parse(r.recalled) as Recalled[]).map((n) => ({ pages: n.pages, ...(n.passage ? { passage: n.passage } : {}) })) }
+    : {}),
   ...(r.action ? { action: r.action } : {}),
   ...(r.error ? { error: r.error } : {}),
   ...(r.anchor ? { anchor: JSON.parse(r.anchor) as Anchor } : {})
@@ -52,11 +58,19 @@ export const streamingIds = new Set<number>()
 
 export function insertTurn(
   bookId: string,
-  t: { role: 'user' | 'assistant'; text?: string; action?: string; anchor?: Anchor; content?: string; pagesSent?: number[] }
+  t: {
+    role: 'user' | 'assistant'
+    text?: string
+    action?: string
+    anchor?: Anchor
+    content?: string
+    pagesSent?: number[]
+    recalled?: Recalled[]
+  }
 ): number {
   const result = getDb()
     .prepare(
-      'INSERT INTO turns (book_id, role, created_at, text, action, anchor, content, pages_sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO turns (book_id, role, created_at, text, action, anchor, content, pages_sent, recalled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )
     .run(
       bookId,
@@ -66,7 +80,8 @@ export function insertTurn(
       t.action ?? null,
       t.anchor ? JSON.stringify(t.anchor) : null,
       t.content ?? null,
-      t.pagesSent ? JSON.stringify(t.pagesSent) : null
+      t.pagesSent ? JSON.stringify(t.pagesSent) : null,
+      t.recalled?.length ? JSON.stringify(t.recalled) : null
     )
   return Number(result.lastInsertRowid)
 }
@@ -94,6 +109,15 @@ export function apiMessages(bookId: string, beforeId: number): Anthropic.Beta.Be
     .prepare('SELECT * FROM turns WHERE book_id = ? AND in_window = 1 AND id < ? ORDER BY id')
     .all(bookId, beforeId) as unknown as Row[]
   const out: Anthropic.Beta.BetaMessageParam[] = []
+  // Once compacted, the conversation starts with the running summary. It only
+  // changes at compaction, so it doesn't disturb caching in between.
+  const summary = sessionSummary(bookId)
+  if (summary) {
+    out.push({
+      role: 'user',
+      content: `<conversation_summary>\nOur conversation about this book so far, summarized (details of earlier exchanges live in memory notes, recalled when we return to those pages):\n${summary}\n</conversation_summary>`
+    })
+  }
   for (const r of rows) {
     if (r.role === 'user') out.push({ role: 'user', content: r.content ?? r.text })
     // Failed or empty answers are left out; two user messages in a row are fine.

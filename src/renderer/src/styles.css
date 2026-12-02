@@ -496,3 +496,26 @@ body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user
 .pill-quote { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: Georgia, serif; }
 .pill-clear { width: 22px; height: 22px; }
 .pill-clear .icon-svg { width: 14px; height: 14px; }
+
+/* --- Memory ---------------------------------------------------------------------- */
+.turn.compacted { opacity: 0.62; }
+.memory-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: center;
+  line-height: 1.4;
+}
+.memory-divider::before, .memory-divider::after { content: ''; flex: 1; min-width: 24px; border-top: 1px solid var(--border); }
+.memory-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--accent);
+  font-size: 11.5px;
+  cursor: default;
+}
+.memory-status { color: var(--muted); font-size: 12px; }
+.memory-status.error { color: var(--error); }

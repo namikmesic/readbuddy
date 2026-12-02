@@ -85,7 +85,7 @@ The line above the input always shows which one the next question will include. 
 
 **Storage:** SQLite (`readbuddy.db` in the app's data folder, via Node's built-in `node:sqlite`): one row per message, with its anchor, the exact text Claude was sent, and which pages it introduced. Threads from earlier versions are imported automatically.
 
-**Next (memory):** when a conversation outgrows the context window, older turns will be compacted into notes per passage / page (written by Claude Opus 5.5) and recalled automatically when you return to those pages.
+**Memory (infinite-feeling context):** when a request's prompt passes ~100k tokens (or via ReadBuddy → Compact AI Conversation Now), older exchanges are compacted. They're grouped by anchor (a passage, or a set of pages viewed), and one Claude Opus 5.5 request merges each group into that anchor's note (one evolving note per anchor, never duplicates) and updates a running summary of the whole conversation. The summarizer only sees questions as typed and answers, never the page text or recalled notes injected into questions, so memory is never summarized back into memory. Before each question, a recall hook injects notes for the same passage, the same pages, then neighbouring pages (skipping ones already in the live conversation). The live conversation is then: running summary, recent exchanges. In the chat, compacted messages stay readable below a divider, and questions that recalled notes show a **memory · p. 65** chip. Notes live in the `notes` table (`src/main/memory.ts`).
 
 ## Other scripts
 

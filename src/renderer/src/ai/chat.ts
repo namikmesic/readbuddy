@@ -194,8 +194,17 @@ export class AiChat {
       pages
     })
     const now = Date.now()
-    this.turns.push({ id: started.userTurnId, role: 'user', text: question, anchor, createdAt: now, ...(action ? { action } : {}) })
-    const answer: Turn = { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now }
+    this.turns.push({
+      id: started.userTurnId,
+      role: 'user',
+      text: question,
+      anchor,
+      createdAt: now,
+      inWindow: true,
+      ...(started.recalled.length ? { recalled: started.recalled } : {}),
+      ...(action ? { action } : {})
+    })
+    const answer: Turn = { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now, inWindow: true }
     this.turns.push(answer)
     this.streaming = { requestId, turn: answer }
     this.pending = null
@@ -206,7 +215,44 @@ export class AiChat {
     this.list.scrollTop = this.list.scrollHeight
   }
 
+  // --- Memory ------------------------------------------------------------------------
+
+  /** Move older messages into memory notes now (menu item; normally automatic). */
+  compactNow(): void {
+    if (!this.bookId) return
+    void window.readbuddy.ai.compact(this.bookId, this.title)
+  }
+
+  private memoryTimer: ReturnType<typeof setTimeout> | undefined
+
+  private async onMemory(e: Extract<AiEvent, { type: 'memory' }>): Promise<void> {
+    if (e.bookId !== this.bookId) return
+    const status = $('memory-status')
+    clearTimeout(this.memoryTimer)
+    status.hidden = false
+    status.classList.toggle('error', e.state === 'error')
+    if (e.state === 'compacting') {
+      status.textContent = 'Saving older messages to memory…'
+      return
+    }
+    if (e.state === 'error') {
+      status.textContent = `Couldn't save to memory: ${e.message ?? 'unknown error'}`
+    } else {
+      status.textContent = e.notes ? `Saved ${e.notes} note${e.notes === 1 ? '' : 's'} to memory.` : 'Nothing older to save to memory yet.'
+      // Which turns are now in memory changed: reload them.
+      if (e.notes && !this.streaming) {
+        this.turns = await window.readbuddy.session.load(this.bookId)
+        this.render()
+      }
+    }
+    this.memoryTimer = setTimeout(() => (status.hidden = true), 5000)
+  }
+
   private onEvent(e: AiEvent): void {
+    if (e.type === 'memory') {
+      void this.onMemory(e)
+      return
+    }
     if (!this.streaming || e.requestId !== this.streaming.requestId) return
     const { turn } = this.streaming
     if (e.type === 'delta') {
@@ -247,7 +293,21 @@ export class AiChat {
   private render(): void {
     this.empty.hidden = this.turns.length > 0
     this.list.hidden = this.turns.length === 0
-    this.list.replaceChildren(...this.turns.map((t) => this.renderTurn(t)))
+    // Older messages moved into memory stay readable, below a divider that says so.
+    const items: HTMLElement[] = []
+    const firstLive = this.turns.findIndex((t) => t.inWindow)
+    this.turns.forEach((t, i) => {
+      if (i === firstLive && i > 0) {
+        const divider = document.createElement('div')
+        divider.className = 'memory-divider'
+        divider.textContent = 'Older messages are in memory. Claude recalls them as notes when you come back to those pages.'
+        items.push(divider)
+      }
+      const el = this.renderTurn(t)
+      if (!t.inWindow) el.classList.add('compacted')
+      items.push(el)
+    })
+    this.list.replaceChildren(...items)
     // Questions about a passage get a highlight in the book.
     // (Several questions about the same passage share one highlight.)
     const seen = new Set<string>()
@@ -274,6 +334,16 @@ export class AiChat {
     if (turn.role === 'user') {
       const meta = document.createElement('div')
       meta.className = 'turn-meta'
+      if (turn.recalled?.length) {
+        // The recall hook brought notes from memory into this question.
+        const mem = document.createElement('span')
+        mem.className = 'memory-chip'
+        const pages = [...new Set(turn.recalled.flatMap((r) => r.pages))]
+        mem.textContent = `memory · ${pageLabel(pages)}`
+        mem.title = 'Notes recalled from earlier in the conversation:\n' +
+          turn.recalled.map((r) => `• ${pageLabel(r.pages)}${r.passage ? `: “${r.passage.slice(0, 80)}”` : ''}`).join('\n')
+        meta.append(mem)
+      }
       if (turn.anchor) meta.append(this.anchorChip(turn))
       if (turn.action && turn.action in ACTIONS) {
         const action = document.createElement('span')

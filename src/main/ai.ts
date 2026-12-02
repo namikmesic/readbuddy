@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AiEvent, AskRequest, AskStarted, SetKeyResult } from '../shared/api'
+import * as memory from './memory'
 import * as session from './session'
 
 const MODEL = 'claude-opus-5-5'
@@ -88,10 +89,12 @@ const pageRange = (pages: number[]): string => {
   return contiguous ? `pages ${sorted[0]}–${sorted[sorted.length - 1]}` : `pages ${sorted.join(', ')}`
 }
 
-/** What Claude is sent for a question: any page text it hasn't seen yet, where the
- *  reader is (a passage, or the pages on screen), and the question itself. */
-function composeQuestion(req: AskRequest, newPages: { page: number; text: string }[]): string {
+/** What Claude is sent for a question: recalled memory notes, any page text it
+ *  hasn't seen yet, where the reader is (a passage, or the pages on screen), and
+ *  the question itself. */
+function composeQuestion(req: AskRequest, newPages: { page: number; text: string }[], recalled: memory.Recalled[]): string {
   const parts: string[] = []
+  if (recalled.length) parts.push(memory.memoryBlock(recalled))
   if (newPages.length) {
     parts.push(newPages.map((p) => `<page number="${p.page}">\n${p.text}\n</page>`).join('\n'))
   }
@@ -109,18 +112,25 @@ function composeQuestion(req: AskRequest, newPages: { page: number; text: string
 export async function ask(req: AskRequest, send: (event: AiEvent) => void): Promise<AskStarted> {
   const alreadySent = session.pagesInWindow(req.bookId)
   const newPages = req.pages.filter((p) => p.text.trim() && !alreadySent.has(p.page))
+  // The recall hook: anything in memory about this passage or these pages?
+  const recalled = memory.recallFor(req.bookId, req.anchor)
   const userTurnId = session.insertTurn(req.bookId, {
     role: 'user',
     text: req.question,
     action: req.action,
     anchor: req.anchor,
-    content: composeQuestion(req, newPages),
-    pagesSent: newPages.map((p) => p.page)
+    content: composeQuestion(req, newPages, recalled),
+    pagesSent: newPages.map((p) => p.page),
+    recalled
   })
   const assistantTurnId = session.insertTurn(req.bookId, { role: 'assistant' })
   session.streamingIds.add(assistantTurnId)
   void stream(req, assistantTurnId, send)
-  return { userTurnId, assistantTurnId }
+  return {
+    userTurnId,
+    assistantTurnId,
+    recalled: recalled.map((r) => ({ pages: r.pages, ...(r.passage ? { passage: r.passage } : {}) }))
+  }
 }
 
 async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) => void): Promise<void> {
@@ -166,10 +176,45 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
     const refused = final.stop_reason === 'refusal'
     finish(refused && !text ? 'Claude declined to answer this one.' : undefined)
     send({ type: 'done', requestId: req.requestId, refused, servedBy: final.model })
+    // How big was the whole prompt? (Uncached + cached-read + cache-written tokens.)
+    const u = final.usage
+    const promptTokens = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+    if (promptTokens > memory.COMPACT_AT_TOKENS) void compact(req.bookId, req.book.title, 'auto', send)
   } catch (err) {
     const { message, needsKey } = describeError(err)
     finish(message)
     send({ type: 'error', requestId: req.requestId, message, needsKey })
+  }
+}
+
+// --- Compaction ------------------------------------------------------------------
+
+const compacting = new Set<string>()
+
+/** Move older turns into memory notes (automatically when the conversation gets
+ *  big, or from the menu). The UI is told when it starts and how it went. */
+export async function compact(bookId: string, title: string, mode: 'auto' | 'manual', send: (event: AiEvent) => void): Promise<void> {
+  if (compacting.has(bookId)) return
+  const exchanges = mode === 'auto' ? memory.selectForAuto(bookId) : memory.selectForManual(bookId)
+  if (!exchanges.length) {
+    if (mode === 'manual') send({ type: 'memory', bookId, state: 'done', notes: 0 })
+    return
+  }
+  const client = await makeClient()
+  if (!client) {
+    send({ type: 'memory', bookId, state: 'error', message: 'Add your Anthropic API key first.' })
+    return
+  }
+  compacting.add(bookId)
+  send({ type: 'memory', bookId, state: 'compacting' })
+  try {
+    const notes = await memory.compactExchanges(client, NOTES_MODEL, bookId, title, exchanges)
+    send({ type: 'memory', bookId, state: 'done', notes })
+  } catch (err) {
+    const message = err instanceof Anthropic.APIError || err instanceof Error ? describeError(err).message : String(err)
+    send({ type: 'memory', bookId, state: 'error', message })
+  } finally {
+    compacting.delete(bookId)
   }
 }
 
@@ -195,5 +240,6 @@ function describeError(err: unknown): { message: string; needsKey?: boolean } {
     const body = err.error as { error?: { message?: string } } | undefined
     return { message: `API error ${err.status ?? ''}: ${body?.error?.message ?? err.message}` }
   }
+  if (err instanceof Error) return { message: err.message }
   return { message: String(err) }
 }

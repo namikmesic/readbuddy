@@ -99,6 +99,7 @@ function buildMenu(): void {
               { role: 'about' as const },
               { type: 'separator' as const },
               { label: 'AI Settings…', click: () => sendCommand('ai-settings') },
+              { label: 'Compact AI Conversation Now', click: () => sendCommand('ai-compact') },
               { type: 'separator' as const },
               { role: 'services' as const },
               { type: 'separator' as const },
@@ -115,7 +116,12 @@ function buildMenu(): void {
       label: 'File',
       submenu: [
         { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => showOpenDialog() },
-        ...(isMac ? [] : [{ label: 'AI Settings…', click: () => sendCommand('ai-settings') }]),
+        ...(isMac
+          ? []
+          : [
+              { label: 'AI Settings…', click: () => sendCommand('ai-settings') },
+              { label: 'Compact AI Conversation Now', click: () => sendCommand('ai-compact') }
+            ]),
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' }
       ]
@@ -172,6 +178,12 @@ ipcMain.handle(IPC.aiAsk, (e, req: AskRequest) => {
   })
 })
 ipcMain.on(IPC.aiCancel, (_e, requestId: string) => ai.cancel(requestId))
+ipcMain.handle(IPC.aiCompact, (e, bookId: string, title: string) => {
+  const sender = e.sender
+  void ai.compact(bookId, title, 'manual', (event) => {
+    if (!sender.isDestroyed()) sender.send(IPC.aiEvent, event)
+  })
+})
 ipcMain.handle(IPC.sessionLoad, (_e, bookId: string) => session.loadTurns(bookId))
 ipcMain.handle(IPC.sessionDeleteTurns, (_e, bookId: string, ids: number[]) => session.deleteTurns(bookId, ids))
 

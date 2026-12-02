@@ -1,0 +1,318 @@
+// Memory: how a book's conversation can outgrow Claude's context window without
+// being forgotten.
+//
+// Compaction (when the live conversation gets big, or on request):
+//   1. Take the oldest exchanges (a question plus its answer), keeping the most
+//      recent ones live.
+//   2. Group them by anchor: the passage they were about, or the set of pages
+//      on screen. Grouping is exact, because every question was tagged when asked.
+//   3. One request to Claude merges each group into that anchor's note (one
+//      evolving note per anchor, never a pile of duplicates) and updates a short
+//      running summary of the whole conversation.
+//   4. Save notes, mark those turns as out of the window, in one transaction.
+//
+// What the summarizer sees: the questions as typed and the answers. Never the page
+// text or recalled notes that were injected into questions, so recalled memory is
+// never summarized back into memory (no snowball).
+//
+// Recall (before each question): notes for the same passage, the same pages, then
+// neighbouring pages are injected into the question, unless they're already in
+// the live conversation.
+
+import type Anthropic from '@anthropic-ai/sdk'
+import type { Anchor } from '../shared/api'
+import { getDb } from './db'
+
+/** Compact when a request's prompt grows past this many tokens. */
+export const COMPACT_AT_TOKENS = Number(process.env['READBUDDY_COMPACT_AT']) || 100_000
+/** After compacting, keep roughly this much of the recent conversation live (characters ≈ 4 per token). */
+const KEEP_CHARS = Number(process.env['READBUDDY_KEEP_CHARS']) || 40_000 * 4
+/** Notes recalled into a single question, at most. */
+const MAX_RECALLED = 5
+
+export interface NoteRow {
+  id: number
+  key: string
+  kind: 'passage' | 'pages'
+  pages: string
+  passage: string | null
+  rects: string | null
+  note: string
+  source_turns: string
+  updated_at: number
+}
+
+/** Which note an anchor belongs to. */
+export function anchorKey(anchor: Anchor): { key: string; kind: 'passage' | 'pages' } {
+  const pages = [...new Set(anchor.pages)].sort((a, b) => a - b)
+  if (anchor.kind === 'selection' && anchor.text) {
+    return { key: `passage:${pages[0]}:${hash(anchor.text)}`, kind: 'passage' }
+  }
+  return { key: `pages:${pages.join('-')}`, kind: 'pages' }
+}
+
+/** A small stable string hash (FNV-1a), to tell passages on the same page apart. */
+function hash(s: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(16)
+}
+
+// --- Recall ----------------------------------------------------------------------
+
+export interface Recalled {
+  id: number
+  version: number
+  pages: number[]
+  passage?: string
+  note: string
+}
+
+/** Notes worth reminding Claude of for a question asked at `anchor`. */
+export function recallFor(bookId: string, anchor: Anchor): Recalled[] {
+  const db = getDb()
+  const notes = db.prepare('SELECT * FROM notes WHERE book_id = ?').all(bookId) as unknown as NoteRow[]
+  if (!notes.length) return []
+
+  // Notes already recalled somewhere in the live conversation (same version) are
+  // still visible to Claude: don't repeat them.
+  const live = new Set<string>()
+  const rows = db
+    .prepare("SELECT recalled FROM turns WHERE book_id = ? AND in_window = 1 AND recalled IS NOT NULL")
+    .all(bookId) as unknown as { recalled: string }[]
+  for (const r of rows) for (const n of JSON.parse(r.recalled) as Recalled[]) live.add(`${n.id}@${n.version}`)
+
+  const here = anchorKey(anchor).key
+  const pages = new Set(anchor.pages)
+  const near = new Set(anchor.pages.flatMap((p) => [p - 1, p + 1]))
+  const scored = notes
+    .filter((n) => !live.has(`${n.id}@${n.updated_at}`))
+    .map((n) => {
+      const np = JSON.parse(n.pages) as number[]
+      // 0: the same passage, 1: the same pages, 2: a neighbouring page.
+      const score = n.key === here ? 0 : np.some((p) => pages.has(p)) ? 1 : np.some((p) => near.has(p)) ? 2 : 3
+      return { n, np, score }
+    })
+    .filter((x) => x.score < 3)
+    .sort((a, b) => a.score - b.score || b.n.updated_at - a.n.updated_at)
+    .slice(0, MAX_RECALLED)
+
+  return scored.map(({ n, np }) => ({
+    id: n.id,
+    version: n.updated_at,
+    pages: np,
+    ...(n.passage ? { passage: n.passage } : {}),
+    note: n.note
+  }))
+}
+
+/** The <memory> block that goes into a question. */
+export function memoryBlock(recalled: Recalled[]): string {
+  const label = (pages: number[]): string => (pages.length === 1 ? `page ${pages[0]}` : `pages ${pages.join(', ')}`)
+  const notes = recalled.map((r) => {
+    const about = r.passage ? ` passage="${r.passage.replace(/["<>]/g, '').slice(0, 160)}"` : ''
+    return `<note about="${label(r.pages)}"${about}>\n${r.note}\n</note>`
+  })
+  return `<memory>\nNotes from earlier in our conversation about this part of the book (older messages were compacted into these):\n${notes.join('\n')}\n</memory>`
+}
+
+// --- Compaction ------------------------------------------------------------------
+
+interface TurnRow {
+  id: number
+  role: 'user' | 'assistant'
+  text: string
+  action: string | null
+  anchor: string | null
+  content: string | null
+}
+
+interface Exchange {
+  question: TurnRow
+  answers: TurnRow[]
+  anchor: Anchor
+}
+
+const SUMMARIZER_SYSTEM = `You maintain the memory of a reading companion. A reader has a long conversation with an AI about a book. Older parts of that conversation are being moved out of the AI's context into notes, one note per place in the book (a passage the reader selected, or pages they were viewing).
+
+For each group you receive, write the updated note for that place:
+- Merge the existing note (if any) with the new exchanges into one note. Don't repeat yourself; keep what still matters.
+- Capture what the reader asked, what was explained (key facts, definitions, worked examples, numbers), what clicked (analogies that worked, explanations they found clearer), and anything left open or confusing.
+- Write it so the AI can pick up naturally next time the reader is here. Be concise: usually 60–180 words, plain text or short bullet lists.
+
+Also update the conversation summary: a short overview (under 150 words) of the whole conversation so far, merging the existing summary with the new exchanges. Cover the reader's goals, their level, how they like explanations, and the main threads. Not a list of every question.
+
+Return every group key exactly as given.`
+
+/** The live conversation as exchanges (a question and its answers), oldest first. */
+function liveExchanges(bookId: string): Exchange[] {
+  const rows = getDb()
+    .prepare('SELECT id, role, text, action, anchor, content FROM turns WHERE book_id = ? AND in_window = 1 ORDER BY id')
+    .all(bookId) as unknown as TurnRow[]
+  const exchanges: Exchange[] = []
+  for (const r of rows) {
+    if (r.role === 'user') {
+      const anchor = r.anchor ? (JSON.parse(r.anchor) as Anchor) : ({ kind: 'view', pages: [1] } as Anchor)
+      exchanges.push({ question: r, answers: [], anchor })
+    } else if (exchanges.length) {
+      exchanges[exchanges.length - 1].answers.push(r)
+    }
+  }
+  return exchanges
+}
+
+/** Only answered exchanges get compacted (never one still streaming or failed). */
+const answered = (e: Exchange): boolean => e.answers.some((a) => a.text.trim())
+
+/** Automatic compaction: keep the last two exchanges, plus as many more recent
+ *  ones as fit in KEEP_CHARS; compact the rest. */
+export function selectForAuto(bookId: string): Exchange[] {
+  const exchanges = liveExchanges(bookId)
+  const size = (e: Exchange): number =>
+    (e.question.content ?? e.question.text).length + e.answers.reduce((n, a) => n + a.text.length, 0)
+  let keep = Math.min(2, exchanges.length)
+  let kept = exchanges.slice(exchanges.length - keep).reduce((n, e) => n + size(e), 0)
+  while (keep < exchanges.length && kept + size(exchanges[exchanges.length - keep - 1]) <= KEEP_CHARS) {
+    kept += size(exchanges[exchanges.length - keep - 1])
+    keep++
+  }
+  return exchanges.slice(0, exchanges.length - keep).filter(answered)
+}
+
+/** "Compact now" from the menu: everything except the last exchange. */
+export function selectForManual(bookId: string): Exchange[] {
+  const exchanges = liveExchanges(bookId)
+  return exchanges.slice(0, Math.max(0, exchanges.length - 1)).filter(answered)
+}
+
+/** The summarizer's input: each group's place, existing note, and exchanges.
+ *  Questions as typed, never `content` (which holds injected pages and memory). */
+function summarizerPrompt(title: string, summary: string | null, groups: Map<string, { kind: string; anchor: Anchor; exchanges: Exchange[]; existing?: NoteRow }>): string {
+  const esc = (s: string): string => s.replace(/</g, '‹').replace(/>/g, '›')
+  const parts = [`<book title="${esc(title)}">`]
+  parts.push(summary ? `<conversation_summary>\n${esc(summary)}\n</conversation_summary>` : '<conversation_summary>(none yet)</conversation_summary>')
+  for (const [key, g] of groups) {
+    const pages = [...new Set(g.anchor.pages)].sort((a, b) => a - b).join(', ')
+    const lines = [`<group key="${key}" kind="${g.kind}" pages="${pages}">`]
+    if (g.kind === 'passage' && g.anchor.text) lines.push(`<passage>${esc(g.anchor.text)}</passage>`)
+    lines.push(g.existing ? `<existing_note>\n${esc(g.existing.note)}\n</existing_note>` : '<existing_note>(none)</existing_note>')
+    for (const e of g.exchanges) {
+      const q = e.question.action ? `${e.question.text} [quick action: ${e.question.action}]` : e.question.text
+      lines.push(`<exchange>\n<question>${esc(q)}</question>`)
+      for (const a of e.answers) if (a.text.trim()) lines.push(`<answer>\n${esc(a.text)}\n</answer>`)
+      lines.push('</exchange>')
+    }
+    lines.push('</group>')
+    parts.push(lines.join('\n'))
+  }
+  parts.push('</book>')
+  return parts.join('\n\n')
+}
+
+const OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['notes', 'summary'],
+  properties: {
+    notes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['key', 'note'],
+        properties: { key: { type: 'string' }, note: { type: 'string' } }
+      }
+    },
+    summary: { type: 'string' }
+  }
+}
+
+/** Compact `exchanges` into notes with `model`. Returns how many notes were written. */
+export async function compactExchanges(
+  client: Anthropic,
+  model: string,
+  bookId: string,
+  title: string,
+  exchanges: Exchange[]
+): Promise<number> {
+  if (!exchanges.length) return 0
+  const db = getDb()
+
+  // Group by anchor, with each anchor's existing note.
+  const groups = new Map<string, { kind: 'passage' | 'pages'; anchor: Anchor; exchanges: Exchange[]; existing?: NoteRow }>()
+  for (const e of exchanges) {
+    const { key, kind } = anchorKey(e.anchor)
+    if (!groups.has(key)) {
+      const existing = db.prepare('SELECT * FROM notes WHERE book_id = ? AND key = ?').get(bookId, key) as unknown as NoteRow | undefined
+      groups.set(key, { kind, anchor: e.anchor, exchanges: [], ...(existing ? { existing } : {}) })
+    }
+    groups.get(key)!.exchanges.push(e)
+  }
+  const state = db.prepare('SELECT summary FROM session_state WHERE book_id = ?').get(bookId) as { summary: string } | undefined
+
+  const response = await client.beta.messages.create({
+    model,
+    max_tokens: 16000,
+    system: SUMMARIZER_SYSTEM,
+    messages: [{ role: 'user', content: summarizerPrompt(title, state?.summary ?? null, groups) }],
+    thinking: { type: 'adaptive' },
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default'
+  })
+  if (response.stop_reason === 'refusal') throw new Error('The summarizer declined to write notes.')
+  if (response.stop_reason === 'max_tokens') throw new Error('The notes were cut off (too long).')
+  const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+  const result = JSON.parse(text) as { notes: { key: string; note: string }[]; summary: string }
+
+  // Every group must come back with a note; otherwise nothing changes (try again later).
+  const byKey = new Map(result.notes.map((n) => [n.key, n.note.trim()]))
+  for (const key of groups.keys()) if (!byKey.get(key)) throw new Error(`No note came back for ${key}.`)
+
+  const now = Date.now()
+  const upsert = db.prepare(
+    `INSERT INTO notes (book_id, key, kind, pages, passage, rects, note, source_turns, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (book_id, key) DO UPDATE SET
+       pages = excluded.pages, note = excluded.note, source_turns = excluded.source_turns, updated_at = excluded.updated_at`
+  )
+  const retire = db.prepare('UPDATE turns SET in_window = 0 WHERE book_id = ? AND id = ?')
+  db.exec('BEGIN')
+  try {
+    for (const [key, g] of groups) {
+      const turnIds = g.exchanges.flatMap((e) => [e.question.id, ...e.answers.map((a) => a.id)])
+      const sources = [...(g.existing ? (JSON.parse(g.existing.source_turns) as number[]) : []), ...turnIds]
+      const pages = [...new Set([...(g.existing ? (JSON.parse(g.existing.pages) as number[]) : []), ...g.anchor.pages])].sort((a, b) => a - b)
+      upsert.run(
+        bookId,
+        key,
+        g.kind,
+        JSON.stringify(pages),
+        g.kind === 'passage' ? (g.anchor.text ?? null) : null,
+        g.anchor.rects ? JSON.stringify(g.anchor.rects) : null,
+        byKey.get(key)!,
+        JSON.stringify(sources),
+        now
+      )
+      for (const id of turnIds) retire.run(bookId, id)
+    }
+    db.prepare(
+      `INSERT INTO session_state (book_id, summary, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT (book_id) DO UPDATE SET summary = excluded.summary, updated_at = excluded.updated_at`
+    ).run(bookId, result.summary.trim(), now)
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+  return groups.size
+}
+
+/** The running summary, if the conversation has been compacted before. */
+export function sessionSummary(bookId: string): string | null {
+  const row = getDb().prepare('SELECT summary FROM session_state WHERE book_id = ?').get(bookId) as { summary: string } | undefined
+  return row?.summary ?? null
+}
