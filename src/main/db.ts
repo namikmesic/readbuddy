@@ -79,7 +79,11 @@ const MIGRATIONS: string[] = [
   // were last written by Claude.
   `ALTER TABLE turns ADD COLUMN blocks TEXT;        -- JSON: assistant turns that used tools: the API messages
    ALTER TABLE turns ADD COLUMN note_changes TEXT;  -- JSON: NoteChange[] made by this answer
-   ALTER TABLE reader_notes ADD COLUMN by_claude INTEGER NOT NULL DEFAULT 0;`
+   ALTER TABLE reader_notes ADD COLUMN by_claude INTEGER NOT NULL DEFAULT 0;`,
+
+  // 6: every tool call an answer made (searches, no-ops and errors too, not just
+  // changes), with where in the answer's text it happened, so the chat can show them.
+  `ALTER TABLE turns ADD COLUMN tool_steps TEXT;   -- JSON: ToolStep[]`
 ]
 
 let db: DatabaseSync | null = null

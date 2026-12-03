@@ -290,7 +290,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .msg.assistant code { font: 12.5px ui-monospace, Menlo, monospace; background: var(--bg); padding: 1px 4px; border-radius: 4px; }
 .msg.assistant pre { margin: 0 0 8px; padding: 8px 10px; border-radius: 6px; background: var(--bg); overflow-x: auto; }
 .msg.assistant pre code { padding: 0; background: none; }
-.msg.assistant.streaming > :last-child::after { content: '▍'; color: var(--accent); animation: blink 1s steps(1) infinite; }
+.msg.assistant.streaming > .answer-part:last-child > :last-child::after { content: '▍'; color: var(--accent); animation: blink 1s steps(1) infinite; }
 .thinking { color: var(--muted); }
 .thinking::after { content: '…'; animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
@@ -652,7 +652,31 @@ body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user
 .by-claude .icon-svg { width: 13px; height: 13px; }
 
 /* --- Changes Claude made to notes, under its answer ----------------------------------- */
-.note-changes { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+/* Tool steps sit between parts of the answer, in a group per run of steps. */
+.tool-steps { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; }
+.tool-steps:last-child { margin-bottom: 0; }
+/* Searches, changes that weren't needed, errors: one quiet line, click for details. */
+.tool-step { color: var(--muted); font-size: 12.5px; }
+.tool-step-line { display: flex; align-items: center; gap: 6px; min-height: 20px; list-style: none; }
+.tool-step-line::-webkit-details-marker { display: none; }
+details.tool-step > .tool-step-line { cursor: pointer; }
+details.tool-step > .tool-step-line::after { content: '›'; margin-left: 2px; transition: transform 0.15s; }
+details.tool-step[open] > .tool-step-line::after { transform: rotate(90deg); }
+details.tool-step > .tool-step-line:hover { color: var(--text); }
+.tool-step-line .icon-svg { width: 14px; height: 14px; flex: none; }
+.tool-step.error { color: light-dark(#a35200, #f0a35a); }
+.tool-step.running .tool-step-line { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.45; } }
+.tool-step-detail {
+  margin: 4px 0 2px 20px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  white-space: pre-wrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 .note-change {
   display: flex;
   flex-direction: column;

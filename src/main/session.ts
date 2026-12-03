@@ -24,7 +24,7 @@ import type Anthropic from '@anthropic-ai/sdk'
 import { app } from 'electron'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Anchor, NoteChange, Turn } from '../shared/api'
+import type { Anchor, NoteChange, ToolStep, Turn } from '../shared/api'
 import { getDb } from './db'
 import { sessionSummary, type Recalled } from './memory'
 
@@ -44,6 +44,7 @@ interface Row {
   reader_notes: string | null
   blocks: string | null
   note_changes: string | null
+  tool_steps: string | null
 }
 
 const toTurn = (r: Row): Turn => ({
@@ -60,7 +61,8 @@ const toTurn = (r: Row): Turn => ({
   ...(r.anchor ? { anchor: JSON.parse(r.anchor) as Anchor } : {}),
   ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
   ...(r.reader_notes && r.role === 'user' ? { readerNotes: (JSON.parse(r.reader_notes) as { id: number }[]).map((n) => n.id) } : {}),
-  ...(r.note_changes ? { noteChanges: JSON.parse(r.note_changes) as NoteChange[] } : {})
+  ...(r.note_changes ? { noteChanges: JSON.parse(r.note_changes) as NoteChange[] } : {}),
+  ...(r.tool_steps ? { toolSteps: JSON.parse(r.tool_steps) as ToolStep[] } : {})
 })
 
 /** "page 5", "pages 5–7" or "pages 3, 9". */
@@ -129,17 +131,20 @@ export function finishAnswer(id: number, text: string, error?: string): void {
 }
 
 /** Save an answer's progress after each tool round: the API messages so far (thinking
- *  removed), the note changes, and which note versions Claude has now seen (so
- *  they aren't sent to it again while this answer is in the live conversation). */
+ *  removed), the tool steps and note changes (for the chat), and which note versions
+ *  Claude has now seen (so they aren't sent to it again while this answer is in the
+ *  live conversation). */
 export function saveToolRound(
   id: number,
   blocks: Anthropic.Beta.BetaMessageParam[],
+  steps: ToolStep[],
   changes: NoteChange[],
   seen: { id: number; version: number }[]
 ): void {
+  const orNull = (list: unknown[]): string | null => (list.length ? JSON.stringify(list) : null)
   getDb()
-    .prepare('UPDATE turns SET blocks = ?, note_changes = ?, reader_notes = ? WHERE id = ?')
-    .run(JSON.stringify(blocks), changes.length ? JSON.stringify(changes) : null, seen.length ? JSON.stringify(seen) : null, id)
+    .prepare('UPDATE turns SET blocks = ?, tool_steps = ?, note_changes = ?, reader_notes = ? WHERE id = ?')
+    .run(JSON.stringify(blocks), orNull(steps), orNull(changes), orNull(seen), id)
 }
 
 export function noteChanges(bookId: string, id: number): NoteChange[] {

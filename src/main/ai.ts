@@ -10,7 +10,7 @@ import { app, safeStorage } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AiEvent, AskRequest, AskStarted, NoteChange, ReaderNote, SetKeyResult } from '../shared/api'
+import type { AiEvent, AskRequest, AskStarted, NoteChange, ReaderNote, SetKeyResult, ToolStep } from '../shared/api'
 import * as memory from './memory'
 import * as noteTools from './noteTools'
 import * as readerNotes from './readerNotes'
@@ -194,10 +194,17 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
    *  must get its thinking back while a tool round is going on. */
   const live: Message[] = []
   const changes: NoteChange[] = []
+  /** Every tool call so far, for the chat (finished ones; stored with the answer). */
+  const steps: ToolStep[] = []
+  /** Calls Claude is writing right now (by tool_use id). Shown as "running", never stored. */
+  const pending = new Map<string, ToolStep>()
   /** Note versions Claude has seen in tool results (id -> version). */
   const seen = new Map<number, number>()
   const save = (): void =>
-    session.saveToolRound(answerId, stored, changes, [...seen].map(([id, version]) => ({ id, version })))
+    session.saveToolRound(answerId, stored, steps, changes, [...seen].map(([id, version]) => ({ id, version })))
+  /** Tell the chat about the steps (always the whole list: simple, and it can't drift). */
+  const sendSteps = (notesChanged: boolean): void =>
+    send({ type: 'steps', requestId: req.requestId, bookId: req.bookId, turnId: answerId, steps: [...steps, ...pending.values()], changes, notesChanged })
 
   const finish = (error?: string): void => {
     if (finished) return
@@ -261,6 +268,16 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
       handle.stream = stream
       roundText = ''
 
+      // A tool call starts: show it right away. With eager input streaming its name
+      // arrives first, long before the input is complete.
+      stream.on('streamEvent', (event) => {
+        if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') {
+          const name = event.content_block.name
+          pending.set(event.content_block.id, { tool: name, at: text.length, status: 'running', summary: noteTools.runningLabel(name) })
+          sendSteps(false)
+        }
+      })
+
       stream.on('text', (delta) => {
         // A new round's text starts a new paragraph after the previous round's.
         if (!roundText && text) delta = `\n\n${delta}`
@@ -273,6 +290,11 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
       // Only a clean "tool_use" stop runs tools: after max_tokens or a refusal, a tool
       // call can be cut off half-written, and must not run.
       const calls = final.stop_reason === 'tool_use' ? toolCalls(final.content) : []
+      // Where each call was in the text (the "running" rows); calls that won't run just vanish.
+      const startedAt = new Map([...pending].map(([id, step]) => [id, step.at]))
+      const hadPending = pending.size > 0
+      pending.clear()
+      if (hadPending && !calls.length) sendSteps(false)
 
       if (calls.length && round >= MAX_TOOL_ROUNDS) {
         finish('Stopped: that took Claude too many steps with your notes.')
@@ -313,6 +335,14 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
         results.push({ type: 'tool_result', tool_use_id: call.id, content: outcome.content, ...(outcome.isError ? { is_error: true } : {}) })
         if (outcome.change) roundChanges.push(outcome.change)
         for (const n of outcome.seen) seen.set(n.id, n.updatedAt)
+        steps.push({
+          tool: call.name,
+          at: startedAt.get(call.id) ?? text.length,
+          status: outcome.isError ? 'error' : 'ok',
+          summary: outcome.summary,
+          ...(outcome.detail ? { detail: outcome.detail } : {}),
+          ...(outcome.change ? { change: changes.length + roundChanges.length - 1 } : {})
+        })
       }
       live.push({ role: 'assistant', content: echo(final.content, { thinking: true, toolUse: true }) }, { role: 'user', content: results })
       stored.push({ role: 'assistant', content: echo(final.content, { thinking: false, toolUse: true }) }, { role: 'user', content: results })
@@ -320,7 +350,7 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
       changes.push(...roundChanges)
       // Saved after every round: the notes already changed, so the record of it must not wait.
       save()
-      if (roundChanges.length) send({ type: 'notes', requestId: req.requestId, bookId: req.bookId, turnId: answerId, changes: roundChanges })
+      sendSteps(roundChanges.length > 0)
     }
   } catch (err) {
     const { message, needsKey } = describeError(err)

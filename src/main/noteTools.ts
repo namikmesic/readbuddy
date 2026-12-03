@@ -132,6 +132,33 @@ export interface ToolOutcome {
   change?: NoteChange
   /** Notes (with their version) whose current text is now visible to Claude in this result. */
   seen: readonly ReaderNote[]
+  /** For the reader: one line about what happened, and optional details. */
+  summary: string
+  detail?: string
+}
+
+/** While Claude is still writing a call: what the chat shows. */
+export function runningLabel(name: string): string {
+  return (
+    { find_notes: 'Searching your notes…', add_note: 'Adding a note…', update_note: 'Changing a note…', delete_note: 'Deleting a note…' }[name] ??
+    `Using ${name}…`
+  )
+}
+
+const FAILED: Record<string, string> = {
+  find_notes: "Couldn't search your notes",
+  add_note: "Couldn't add a note",
+  update_note: "Couldn't change a note",
+  delete_note: "Couldn't delete a note"
+}
+
+const pagesLabel = (pages: number[]): string => {
+  const sorted = [...new Set(pages)].sort((a, b) => a - b)
+  return sorted.length === 1 ? `p. ${sorted[0]}` : `pp. ${sorted.join(', ')}`
+}
+const short = (s: string, n = 70): string => {
+  const one = s.replace(/\s+/g, ' ').trim()
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one
 }
 
 /** How a note looks to Claude in a tool result. */
@@ -151,10 +178,16 @@ const json = (v: unknown): string => JSON.stringify(v)
 /** Run one tool call. Never throws for Claude's mistakes: those come back as an
  *  error result, so Claude can correct itself. */
 export function runTool(ctx: ToolContext, name: string, raw: unknown): ToolOutcome {
-  const fail = (message: string): ToolOutcome => ({ content: json({ error: message }), isError: true, seen: [] })
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return { content: json({ INVALID_JSON: json(raw) }), isError: true, seen: [] }
-  }
+  const failed = FAILED[name] ?? `Couldn't use ${name}`
+  const fail = (message: string): ToolOutcome => ({ content: json({ error: message }), isError: true, seen: [], summary: failed, detail: message })
+  const malformed = (problem?: string): ToolOutcome => ({
+    content: json({ INVALID_JSON: json(raw), ...(problem ? { problem } : {}) }),
+    isError: true,
+    seen: [],
+    summary: `${failed}: the request was malformed`,
+    detail: `${problem ?? 'Not a JSON object'}. Claude was told and can try again.`
+  })
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return malformed()
   const input = raw as Input
   try {
     switch (name) {
@@ -165,10 +198,13 @@ export function runTool(ctx: ToolContext, name: string, raw: unknown): ToolOutco
         const query = str(input, 'query', false)
         const found = readerNotes.find(ctx.bookId, { ...(pages ? { pages: pages as number[] } : {}), ...(query ? { query } : {}) })
         const shown = found.slice(0, MAX_FOUND)
+        const filters = [query ? `for “${short(query, 40)}”` : '', pages?.length ? `on ${pagesLabel(pages as number[])}` : ''].filter(Boolean).join(' ')
         return {
           content: json({ count: found.length, notes: shown.map(forClaude), ...(found.length > shown.length ? { more: found.length - shown.length } : {}) }),
           isError: false,
-          seen: shown
+          seen: shown,
+          summary: `${filters ? `Searched your notes ${filters}` : 'Looked through all your notes'}: ${found.length === 0 ? 'none found' : `${found.length} found`}`,
+          ...(shown.length ? { detail: shown.map((n) => `${pagesLabel(n.anchor.pages)} · ${short(n.text)}`).join('\n') } : {})
         }
       }
 
@@ -197,7 +233,8 @@ export function runTool(ctx: ToolContext, name: string, raw: unknown): ToolOutco
           content: json({ added: forClaude(note) }),
           isError: false,
           change: { action: 'added', noteId: note.id, pages: note.anchor.pages, after: state(note) },
-          seen: [note]
+          seen: [note],
+          summary: `Added a ${note.todo ? 'to-do' : 'note'} on ${pagesLabel(note.anchor.pages)}`
         }
       }
 
@@ -220,7 +257,9 @@ export function runTool(ctx: ToolContext, name: string, raw: unknown): ToolOutco
           ...(changed
             ? { change: { action: 'updated' as const, noteId: id, pages: after.anchor.pages, before: { ...state(before), byClaude: before.byClaude }, after: state(after) } }
             : {}),
-          seen: [after]
+          seen: [after],
+          summary: changed ? `Changed the note on ${pagesLabel(after.anchor.pages)}` : `The note on ${pagesLabel(after.anchor.pages)} already looked like that`,
+          ...(changed ? {} : { detail: short(after.text, 200) })
         }
       }
 
@@ -234,7 +273,8 @@ export function runTool(ctx: ToolContext, name: string, raw: unknown): ToolOutco
           content: json({ deleted: id }),
           isError: false,
           change: { action: 'deleted', noteId: id, pages: note.anchor.pages, before: { ...state(note), byClaude: note.byClaude } },
-          seen: []
+          seen: [],
+          summary: `Deleted the note on ${pagesLabel(note.anchor.pages)}`
         }
       }
 
@@ -244,7 +284,7 @@ export function runTool(ctx: ToolContext, name: string, raw: unknown): ToolOutco
   } catch (err) {
     // Input that doesn't match the schema: send it back as the API docs suggest, so
     // Claude sees what arrived and can retry.
-    if (err instanceof InvalidInput) return { content: json({ INVALID_JSON: json(raw), problem: err.message }), isError: true, seen: [] }
+    if (err instanceof InvalidInput) return malformed(err.message)
     return fail(err instanceof Error ? err.message : String(err))
   }
 }

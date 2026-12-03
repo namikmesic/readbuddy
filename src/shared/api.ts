@@ -57,6 +57,25 @@ export interface Turn {
   readerNotes?: number[]
   /** Assistant turns: changes Claude made to the reader's notes while answering. */
   noteChanges?: NoteChange[]
+  /** Assistant turns: every tool call Claude made, in order (see ToolStep). */
+  toolSteps?: ToolStep[]
+}
+
+/** One tool call Claude made while answering, as the chat shows it. */
+export interface ToolStep {
+  /** The tool's name, e.g. 'find_notes'. */
+  tool: string
+  /** Where it happened: the length of the answer's text at that moment. The chat
+   *  shows the step between the text before and after it. */
+  at: number
+  /** 'running': Claude is still writing the call (only seen live, never stored). */
+  status: 'running' | 'ok' | 'error'
+  /** One line, e.g. 'Searched your notes for "kernel": 2 found'. */
+  summary: string
+  /** Shown when the row is expanded (what was found, the error). */
+  detail?: string
+  /** A change to a note: index into the turn's noteChanges (shown as a card with Undo). */
+  change?: number
 }
 
 /** Everything the backend needs to answer one question. */
@@ -134,8 +153,9 @@ export type AiEvent =
   | { type: 'delta'; requestId: string; text: string }
   | { type: 'memory'; bookId: string; state: 'compacting' | 'done' | 'error'; notes?: number; message?: string }
   | { type: 'done'; requestId: string; refused: boolean; servedBy: string; error?: string }
-  /** Claude changed the reader's notes (sent as each tool call runs). */
-  | { type: 'notes'; requestId: string; bookId: string; turnId: number; changes: NoteChange[] }
+  /** Claude's tool calls so far (the whole list each time, running ones included),
+   *  and the note changes they made. `notesChanged`: reload the Notes tab. */
+  | { type: 'steps'; requestId: string; bookId: string; turnId: number; steps: ToolStep[]; changes: NoteChange[]; notesChanged: boolean }
   | { type: 'error'; requestId: string; message: string; needsKey?: boolean }
 
 /** Appearance: follow the system, or force light / dark. */

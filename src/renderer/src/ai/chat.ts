@@ -12,11 +12,13 @@
 // just that question and its follow-ups; Back returns to the main conversation.
 // The backend keeps thread turns out of the main conversation Claude sees.
 //
-// Note changes: when the reader asks, Claude can add, change or delete their notes
-// (tools in src/main/noteTools.ts). Each change shows as a card under the answer,
-// with Undo. The Notes tab is told to reload (ChatHost.notesChanged).
+// Tool steps: when the reader asks, Claude can search, add, change or delete their
+// notes (tools in src/main/noteTools.ts). Every call shows up in the answer, where it
+// happened: searches, no-ops and errors as a quiet one-line row (click for details),
+// changes as a card with Undo. A call shows as "running" as soon as Claude starts
+// writing it. The Notes tab is told to reload (ChatHost.notesChanged).
 
-import type { AiEvent, Anchor, NoteChange, Turn } from '../../../shared/api'
+import type { AiEvent, Anchor, NoteChange, ToolStep, Turn } from '../../../shared/api'
 import { icon } from '../icons'
 import type { SidePanel } from '../panel'
 import type { BookText } from './bookText'
@@ -68,7 +70,9 @@ export class AiChat {
   /** A question is being prepared (page text, storing it): blocks a second send. */
   private sending = false
   /** Rendered answers, so a redraw doesn't re-parse every Markdown answer. */
-  private rendered = new Map<number, { text: string; html: DocumentFragment }>()
+  private rendered = new Map<string, { text: string; html: DocumentFragment }>()
+  /** Tool step rows the reader expanded ("turnId:index"), kept open across redraws. */
+  private openSteps = new Set<string>()
   private renderQueued = false
   private active: number | null = null
   private afterKey: (() => void) | null = null
@@ -353,15 +357,17 @@ export class AiChat {
       void this.onMemory(e)
       return
     }
-    if (e.type === 'notes') {
+    if (e.type === 'steps') {
       // Can arrive for another book's answer still running in the background: its
-      // notes changed all the same, but only this book's chat shows the cards.
-      this.host.notesChanged(e.bookId)
+      // notes changed all the same, but only this book's chat shows the steps.
+      if (e.notesChanged) this.host.notesChanged(e.bookId)
       if (e.bookId !== this.bookId) return
       const turn = this.turns.find((t) => t.id === e.turnId)
       if (!turn) return
-      turn.noteChanges = [...(turn.noteChanges ?? []), ...e.changes]
-      this.render()
+      turn.toolSteps = e.steps
+      turn.noteChanges = e.changes
+      if (this.streaming?.turn === turn) this.queueStreamRender()
+      else this.render()
       return
     }
     if (!this.streaming || e.requestId !== this.streaming.requestId) return
@@ -372,6 +378,8 @@ export class AiChat {
       return
     }
     this.streaming = null
+    // A call Claude was still writing when the answer ended never ran.
+    if (turn.toolSteps?.some((s) => s.status === 'running')) turn.toolSteps = turn.toolSteps.filter((s) => s.status !== 'running')
     if (e.type === 'done') {
       if (e.error) turn.error = e.error
       else if (e.refused && !turn.text) turn.error = 'Claude declined to answer this one.'
@@ -560,20 +568,44 @@ export class AiChat {
   private fillAnswer(el: HTMLElement, turn: Turn): void {
     const isStreaming = this.streaming?.turn === turn
     el.replaceChildren()
-    if (turn.text) el.append(this.markdown(turn))
-    if (isStreaming && !turn.text) {
+    // The text, with each tool step where it happened (`at` = text length then).
+    const steps = turn.toolSteps ?? []
+    let pos = 0
+    let group: HTMLElement | null = null
+    steps.forEach((step, i) => {
+      const at = Math.min(Math.max(step.at, pos), turn.text.length)
+      if (turn.text.slice(pos, at).trim()) {
+        el.append(this.markdown(turn, pos, at))
+        group = null
+      }
+      pos = at
+      if (!group) {
+        // Steps in a row share one box, so a search and the edit after it read as one action.
+        group = document.createElement('div')
+        group.className = 'tool-steps'
+        el.append(group)
+      }
+      group.append(this.stepEl(turn, step, i))
+    })
+    if (turn.text.slice(pos).trim()) el.append(this.markdown(turn, pos, turn.text.length))
+    // Answers from before steps were recorded: their change cards at the end.
+    if (!steps.length && turn.noteChanges?.length) {
+      const changes = document.createElement('div')
+      changes.className = 'tool-steps'
+      turn.noteChanges.forEach((c, i) => changes.append(this.changeCard(turn, c, i)))
+      el.append(changes)
+    }
+    // "Thinking" while nothing is coming in: before the first word, and after a tool
+    // ran (Claude reads the result and decides what's next).
+    const last = steps[steps.length - 1]
+    const afterTool = last !== undefined && last.status !== 'running' && last.at >= turn.text.length
+    if (isStreaming && ((!turn.text && !steps.length) || afterTool)) {
       const thinking = document.createElement('span')
       thinking.className = 'thinking'
       thinking.textContent = 'Thinking'
       el.append(thinking)
     }
     el.classList.toggle('streaming', isStreaming)
-    if (turn.noteChanges?.length) {
-      const changes = document.createElement('div')
-      changes.className = 'note-changes'
-      turn.noteChanges.forEach((c, i) => changes.append(this.changeCard(turn, c, i)))
-      el.append(changes)
-    }
     if (turn.error) {
       const err = document.createElement('div')
       err.className = 'msg-error'
@@ -587,6 +619,38 @@ export class AiChat {
       }
       el.append(err)
     }
+  }
+
+  /** One tool call. A change to a note is a card with Undo; anything else (a
+   *  search, a change that wasn't needed, an error) a quiet one-line row that
+   *  expands to show details. */
+  private stepEl(turn: Turn, step: ToolStep, index: number): HTMLElement {
+    const change = step.change !== undefined ? turn.noteChanges?.[step.change] : undefined
+    if (change) return this.changeCard(turn, change, step.change!)
+
+    const key = `${turn.id}:${index}`
+    const row = document.createElement(step.detail ? 'details' : 'div')
+    row.className = `tool-step ${step.status}`
+    const line = document.createElement(step.detail ? 'summary' : 'div')
+    line.className = 'tool-step-line'
+    line.append(icon(step.status === 'error' ? 'alert' : step.tool === 'find_notes' ? 'search' : step.tool === 'delete_note' ? 'trash' : 'edit'))
+    const label = document.createElement('span')
+    label.textContent = step.summary
+    line.append(label)
+    row.append(line)
+    if (step.detail && row instanceof HTMLDetailsElement) {
+      const detail = document.createElement('div')
+      detail.className = 'tool-step-detail'
+      detail.textContent = step.detail // plain text: note text and error messages
+      row.append(detail)
+      // Redraws (every frame while streaming) rebuild the row: keep it open if it was.
+      row.open = this.openSteps.has(key)
+      row.addEventListener('toggle', () => {
+        if (row.open) this.openSteps.add(key)
+        else this.openSteps.delete(key)
+      })
+    }
+    return row
   }
 
   /** A change Claude made to a note: what it did, where, the text (old struck
@@ -671,14 +735,20 @@ export class AiChat {
     this.render()
   }
 
-  /** An answer's Markdown as HTML, parsed once per version of its text. */
-  private markdown(turn: Turn): DocumentFragment {
-    let cached = this.rendered.get(turn.id)
-    if (cached?.text !== turn.text) {
-      cached = { text: turn.text, html: renderMarkdown(turn.text) }
-      this.rendered.set(turn.id, cached)
+  /** Part of an answer's Markdown (between tool steps) as HTML, parsed once per
+   *  version of that part. A part is wrapped, so the steps can sit between parts. */
+  private markdown(turn: Turn, start: number, end: number): HTMLElement {
+    const key = `${turn.id}:${start}`
+    const text = turn.text.slice(start, end)
+    let cached = this.rendered.get(key)
+    if (cached?.text !== text) {
+      cached = { text, html: renderMarkdown(text) }
+      this.rendered.set(key, cached)
     }
-    return cached.html.cloneNode(true) as DocumentFragment
+    const part = document.createElement('div')
+    part.className = 'answer-part'
+    part.append(cached.html.cloneNode(true))
+    return part
   }
 
   /** Streaming: redraw just the answer being written, at most once per frame. */

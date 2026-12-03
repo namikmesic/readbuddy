@@ -66,8 +66,14 @@ memory `done`, only the `inWindow` flags are refreshed in place. Don't replace
 - Questions that carried the reader's own notes show a `notes-chip` ("your notes · 2",
   `Turn.readerNotes`); clicking it calls `host.showNote`.
 - Model output is untrusted: always go through `renderMarkdown`, never `innerHTML`.
-- Answers where Claude changed notes show `.note-change` cards under the text
-  (`Turn.noteChanges`, live via the `notes` event): what happened, the place chip
-  (`host.showNote`), old text struck through / new text (plain `textContent`), Undo
-  (`ai.undoNoteChange`, then `host.notesChanged` so the Notes tab reloads). Undone cards
-  fade and say so; the state is stored, so it survives a restart.
+- **Tool steps** (`Turn.toolSteps`, live via the `steps` event, which replaces the list):
+  `fillAnswer` splits the text at each step's `at` and puts the steps between the parts
+  (consecutive steps share a `.tool-steps` group; Markdown is cached per part,
+  `rendered` keyed `turnId:start`). A step with `change` is a `.note-change` card: what
+  happened, the place chip (`host.showNote`), old text struck through / new text (plain
+  `textContent`), Undo (`ai.undoNoteChange`, then `host.notesChanged` so the Notes tab
+  reloads). Other steps (searches, no-op updates, errors) are one quiet `.tool-step` line,
+  a `<details>` when there's `detail`; `openSteps` keeps expanded ones open across the
+  per-frame redraws. `running` steps pulse and are dropped when the answer ends.
+  "Thinking" also shows after a finished step at the end (Claude reading the result).
+- Answers from before steps were stored show their change cards at the end.

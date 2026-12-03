@@ -13,7 +13,7 @@ the SQLite database. The UI reaches it only through IPC (handlers in `index.ts`)
 | `session.ts` | the conversation: storing turns, replaying them as API messages (main or a side thread) | `insertTurn`, `finishAnswer`, `loadTurns`, `apiMessages`, `pagesInWindow`, `threadRoot`, `pageRange`, `deleteTurns`, `streamingIds`, `saveToolRound`, `noteChanges`, `setNoteChanges` |
 | `memory.ts` | compaction into per-anchor notes, the recall hook | `recallFor`, `memoryBlock`, `selectForAuto/Manual`, `compactExchanges`, `sessionSummary`, `anchorKey` |
 | `readerNotes.ts` | the reader's own notes/to-dos: CRUD (soft delete), authorship, which ones go with a question, search, Undo helpers, Markdown export | `list`, `get`, `add`, `update`, `remove`, `restore`, `find`, `revert`, `undelete`, `includeFor`, `notesBlock`, `toMarkdown` |
-| `noteTools.ts` | Claude's note tools: definitions (`NOTE_TOOLS`), input validation, running one (`runTool`), Undo of a change (`undoChange`) | `NOTE_TOOLS`, `runTool`, `undoChange` |
+| `noteTools.ts` | Claude's note tools: definitions (`NOTE_TOOLS`), input validation, running one (`runTool`, with a summary for the reader), Undo of a change (`undoChange`) | `NOTE_TOOLS`, `runTool`, `runningLabel`, `undoChange` |
 | `db.ts` | opens `readbuddy.db`, runs migrations | `getDb` |
 
 Layering: `index.ts` → `ai.ts` → `noteTools.ts` → `session.ts` / `memory.ts` / `readerNotes.ts` → `db.ts`. `session` and
@@ -66,8 +66,13 @@ all results in **one** user message, request again. At most `MAX_TOOL_ROUNDS`.
   joins that user message (allowed: results first, then the text).
 - **What Claude saw:** note versions in tool results are recorded in the assistant turn's
   `reader_notes`, so `includeFor` doesn't send them again while the answer is live.
-- **Changes** (`NoteChange`: added/updated/deleted, before/after) go to `turns.note_changes`
-  and to the UI as `{type:'notes'}` events. `undoChange` reverts one, refusing if the note
+- **Steps** (`ToolStep`): every call, for the chat. A `running` step is shown as soon as
+  the `tool_use` block starts streaming (`streamEvent`), at `at` = the answer's text length
+  then; after the round it's replaced by the finished step (`summary`/`detail` from
+  `runTool`, `change` = index into the changes). Calls that don't run just disappear.
+  The UI gets the whole list each time (`{type:'steps'}`, with `notesChanged`); only
+  finished steps are stored (`turns.tool_steps`).
+- **Changes** (`NoteChange`: added/updated/deleted, before/after) go to `turns.note_changes`. `undoChange` reverts one, refusing if the note
   was changed since (never overwrite the reader's edit); undoing a delete bumps the
   version so Claude is shown the note again.
 - **Authorship:** `reader_notes.by_claude` is set when Claude adds a note or changes its
@@ -132,7 +137,7 @@ migration; add a new one.
 
 | Table | Rows |
 |---|---|
-| `turns` | one per message: `role`, `text` (as typed / answer, all rounds' text), `action`, `error`, `anchor` JSON, `content` (exactly what Claude was sent), `pages_sent` JSON, `in_window`, `recalled` JSON, `thread_id` (side thread's root question; NULL = main), `reader_notes` JSON (`[{id, version}]` included, or seen in tool results), `blocks` JSON (answers that used tools: the API messages, no thinking), `note_changes` JSON |
+| `turns` | one per message: `role`, `text` (as typed / answer, all rounds' text), `action`, `error`, `anchor` JSON, `content` (exactly what Claude was sent), `pages_sent` JSON, `in_window`, `recalled` JSON, `thread_id` (side thread's root question; NULL = main), `reader_notes` JSON (`[{id, version}]` included, or seen in tool results), `blocks` JSON (answers that used tools: the API messages, no thinking), `note_changes` JSON, `tool_steps` JSON |
 | `notes` | one per (book, anchor key): `kind`, `pages`, `passage`, `rects`, `note`, `source_turns`, `updated_at` (doubles as the version) |
 | `session_state` | per book: the running `summary` |
 | `reader_notes` | the reader's notes: `anchor` JSON, `chapter`, `text`, `todo`, `done_at`, `created_at`, `updated_at` (version, only goes up), `deleted_at` (soft delete), `by_claude` |

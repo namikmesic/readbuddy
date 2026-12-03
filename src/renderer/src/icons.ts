@@ -22,7 +22,9 @@ const PATHS: Record<string, string> = {
   reply: 'M4.5 5.5h15v10h-9l-4.5 3.5v-3.5H4.5z',
   back: 'M19 12H5M11 18l-6-6 6-6',
   trash: 'M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5',
-  close: 'M6 6l12 12M18 6L6 18'
+  close: 'M6 6l12 12M18 6L6 18',
+  search: 'M10.5 4.5a6 6 0 1 1 0 12a6 6 0 1 1 0-12zM15 15l5 5',
+  alert: 'M12 4l9 16H3zM12 10v4.5M12 17v.5'
 }
 
 export function icon(name: string): SVGSVGElement {
