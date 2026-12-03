@@ -10,8 +10,9 @@ import { app, safeStorage } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AiEvent, AskRequest, AskStarted, SetKeyResult } from '../shared/api'
+import type { AiEvent, AskRequest, AskStarted, ReaderNote, SetKeyResult } from '../shared/api'
 import * as memory from './memory'
+import * as readerNotes from './readerNotes'
 import * as session from './session'
 
 const MODEL = 'claude-opus-5-5'
@@ -19,6 +20,8 @@ const MODEL = 'claude-opus-5-5'
 const SYSTEM_PROMPT = `You are ReadBuddy, a reading companion built into a PDF reader. This is one ongoing conversation about a book, spanning the whole time the reader spends with it.
 
 Each of the reader's messages starts with where they are: either a passage they selected, or the pages they're looking at. Text of the pages comes with the message the first time a page is needed; later messages refer back to it.
+
+The reader also writes their own notes and to-dos in the book. Notes near where they ask come with the message in <reader_notes>. They're the reader's words, not yours: use them to see what they found important, what confused them, and what they wanted to come back to. Refer to them when it helps ("in your note on page 12 you wondered…"), but don't just repeat them back.
 
 How to answer:
 - Ground the answer in the book pages provided. Use the surrounding text to resolve references ("it", "this", earlier definitions, notation).
@@ -84,12 +87,18 @@ export function cancel(requestId: string): void {
 
 const pageRange = session.pageRange
 
-/** What Claude is sent for a question: recalled memory notes, any page text it
- *  hasn't seen yet, where the reader is (a passage, or the pages on screen), and
- *  the question itself. */
-function composeQuestion(req: AskRequest, newPages: { page: number; text: string }[], recalled: memory.Recalled[]): string {
+/** What Claude is sent for a question: recalled memory notes, the reader's own
+ *  notes nearby, any page text it hasn't seen yet, where the reader is (a passage,
+ *  or the pages on screen), and the question itself. */
+function composeQuestion(
+  req: AskRequest,
+  newPages: { page: number; text: string }[],
+  recalled: memory.Recalled[],
+  notes: ReaderNote[]
+): string {
   const parts: string[] = []
   if (recalled.length) parts.push(memory.memoryBlock(recalled))
+  if (notes.length) parts.push(readerNotes.notesBlock(notes))
   if (newPages.length) {
     parts.push(newPages.map((p) => `<page number="${p.page}">\n${p.text}\n</page>`).join('\n'))
   }
@@ -114,15 +123,18 @@ export async function ask(req: AskRequest, send: (event: AiEvent) => void): Prom
   const newPages = req.pages.filter((p) => p.text.trim() && !alreadySent.has(p.page))
   // The recall hook: anything in memory about this passage or these pages?
   const recalled = memory.recallFor(req.bookId, req.anchor, threadId)
+  // And the reader's own notes about this passage or these pages.
+  const notes = readerNotes.includeFor(req.bookId, req.anchor, threadId)
   const userTurnId = session.insertTurn(req.bookId, {
     role: 'user',
     text: req.question,
     action: req.action,
     anchor: req.anchor,
-    content: composeQuestion(req, newPages, recalled),
+    content: composeQuestion(req, newPages, recalled, notes),
     pagesSent: newPages.map((p) => p.page),
     recalled,
-    threadId
+    threadId,
+    readerNotes: notes.map((n) => ({ id: n.id, version: n.updatedAt }))
   })
   const assistantTurnId = session.insertTurn(req.bookId, { role: 'assistant', threadId })
   session.streamingIds.add(assistantTurnId)
@@ -130,7 +142,8 @@ export async function ask(req: AskRequest, send: (event: AiEvent) => void): Prom
   return {
     userTurnId,
     assistantTurnId,
-    recalled: recalled.map((r) => ({ pages: r.pages, ...(r.passage ? { passage: r.passage } : {}) }))
+    recalled: recalled.map((r) => ({ pages: r.pages, ...(r.passage ? { passage: r.passage } : {}) })),
+    readerNotes: notes.map((n) => n.id)
   }
 }
 

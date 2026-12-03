@@ -12,10 +12,10 @@
 // just that question and its follow-ups; Back returns to the main conversation.
 // The backend keeps thread turns out of the main conversation Claude sees.
 
-import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { AiEvent, Anchor, Turn } from '../../../shared/api'
 import { icon } from '../icons'
-import { BookText } from './bookText'
+import type { SidePanel } from '../panel'
+import type { BookText } from './bookText'
 import type { HighlightLayer } from './highlights'
 import { renderMarkdown } from './markdown'
 
@@ -35,10 +35,11 @@ export interface ChatHost {
   scrollToContentY(y: number): void
   /** Show a page (for questions asked about the view). */
   goToPage(page: number): void
+  /** Show one of the reader's notes in the Notes tab. */
+  showNote(id: number): void
 }
 
 export class AiChat {
-  private readonly panel = $<HTMLElement>('ai-panel')
   private readonly list = $<HTMLDivElement>('chat-messages')
   private readonly empty = $<HTMLElement>('ai-empty')
   private readonly input = $<HTMLTextAreaElement>('chat-input')
@@ -66,26 +67,28 @@ export class AiChat {
   private active: number | null = null
   private afterKey: (() => void) | null = null
 
-  onOpenChange: (open: boolean) => void = () => {}
-
   constructor(
     private readonly highlights: HighlightLayer,
-    private readonly host: ChatHost
+    private readonly host: ChatHost,
+    private readonly side: SidePanel
   ) {
     window.readbuddy.ai.onEvent((e) => this.onEvent(e))
+    // Switching to this tab: the context line may be stale (the view moved meanwhile).
+    side.onChange((open, tab) => {
+      if (open && tab === 'chat') this.refreshContext()
+    })
     this.setUpComposer()
     this.setUpKeyDialog()
-    this.setUpResize()
     $('ai-key-link').addEventListener('click', () => this.openKeyDialog())
     $('thread-back').addEventListener('click', () => this.closeThread())
   }
 
   // --- Book & visibility ------------------------------------------------------------
 
-  async setBook(doc: PDFDocumentProxy, bookId: string, title: string): Promise<void> {
+  async setBook(text: BookText, bookId: string, title: string): Promise<void> {
     this.bookId = bookId
     this.title = title
-    this.text = new BookText(doc)
+    this.text = text
     this.pending = null
     this.active = null
     this.thread = null
@@ -102,13 +105,14 @@ export class AiChat {
     this.list.scrollTop = this.list.scrollHeight
   }
 
+  /** Is the chat on screen (panel open, on the Ask AI tab)? */
   get isOpen(): boolean {
-    return !this.panel.hidden
+    return this.side.showing('chat')
   }
 
   setOpen(open: boolean): void {
-    this.panel.hidden = !open
-    this.onOpenChange(open)
+    if (open) this.side.show('chat')
+    else if (this.isOpen) this.side.hide()
     if (open) {
       this.refreshContext()
       this.list.scrollTop = this.list.scrollHeight
@@ -174,7 +178,7 @@ export class AiChat {
 
   /** Update the "context" line above the input (call when the view changes). */
   refreshContext(): void {
-    if (this.panel.hidden) return
+    if (!this.isOpen) return
     const anchor = this.currentAnchor()
     this.pill.replaceChildren()
     this.pill.classList.toggle('selection', anchor.kind === 'selection')
@@ -290,6 +294,7 @@ export class AiChat {
       createdAt: now,
       inWindow: true,
       ...(started.recalled.length ? { recalled: started.recalled } : {}),
+      ...(started.readerNotes.length ? { readerNotes: started.readerNotes } : {}),
       ...inThread
     })
     const answer: Turn = { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now, inWindow: true, ...inThread }
@@ -446,7 +451,7 @@ export class AiChat {
         return true
       })
       .map((t) => ({ id: t.id, rects: t.anchor!.rects! }))
-    this.highlights.setMarks(marks, this.active)
+    this.highlights.setMarks('chat', marks, this.active)
     // While an answer streams, Send becomes Stop.
     this.sendButton.textContent = this.streaming ? 'Stop' : 'Send'
   }
@@ -467,6 +472,16 @@ export class AiChat {
         mem.title = 'Notes recalled from earlier in the conversation:\n' +
           turn.recalled.map((r) => `• ${pageLabel(r.pages)}${r.passage ? `: “${r.passage.slice(0, 80)}”` : ''}`).join('\n')
         meta.append(mem)
+      }
+      if (turn.readerNotes?.length) {
+        // The reader's own notes near this place went along with the question.
+        const notes = turn.readerNotes
+        const chip = document.createElement('button')
+        chip.className = 'notes-chip'
+        chip.textContent = `your notes · ${notes.length}`
+        chip.title = `Claude was shown ${notes.length === 1 ? 'your note' : `${notes.length} of your notes`} from around here. Click to see ${notes.length === 1 ? 'it' : 'the first'}.`
+        chip.addEventListener('click', () => this.host.showNote(notes[0]))
+        meta.append(chip)
       }
       if (turn.anchor && !hidePlace) meta.append(this.anchorChip(turn))
       if (meta.childElementCount) el.append(meta)
@@ -594,67 +609,6 @@ export class AiChat {
         else this.input.blur()
       }
     })
-  }
-
-  // --- Resizing ---------------------------------------------------------------------
-  // Drag the panel's left edge; double-click it to reset. The book keeps at least 360px.
-
-  private static readonly WIDTH_KEY = 'readbuddy.aiWidth.chat'
-
-  private clampWidth(w: number): number {
-    return Math.round(Math.max(320, Math.min(w, window.innerWidth - 360)))
-  }
-
-  private applyWidth(): void {
-    let saved = 0
-    try {
-      saved = Number(localStorage.getItem(AiChat.WIDTH_KEY)) || 0
-    } catch {
-      // storage unavailable: the default is fine
-    }
-    if (saved) document.body.style.setProperty('--ai-w', `${this.clampWidth(saved)}px`)
-    else document.body.style.removeProperty('--ai-w')
-  }
-
-  private setUpResize(): void {
-    const handle = document.createElement('div')
-    handle.className = 'ai-resize'
-    handle.title = 'Drag to resize · double-click to reset'
-    this.panel.append(handle)
-    this.applyWidth()
-
-    let dragging = false
-    handle.addEventListener('pointerdown', (e) => {
-      dragging = true
-      handle.setPointerCapture(e.pointerId)
-      document.body.classList.add('resizing-panel')
-      e.preventDefault()
-    })
-    handle.addEventListener('pointermove', (e) => {
-      if (dragging) document.body.style.setProperty('--ai-w', `${this.clampWidth(window.innerWidth - e.clientX)}px`)
-    })
-    const stop = (): void => {
-      if (!dragging) return
-      dragging = false
-      document.body.classList.remove('resizing-panel')
-      const width = parseFloat(document.body.style.getPropertyValue('--ai-w'))
-      try {
-        if (width) localStorage.setItem(AiChat.WIDTH_KEY, String(width))
-      } catch {
-        // not remembered; fine
-      }
-    }
-    handle.addEventListener('pointerup', stop)
-    handle.addEventListener('pointercancel', stop)
-    handle.addEventListener('dblclick', () => {
-      try {
-        localStorage.removeItem(AiChat.WIDTH_KEY)
-      } catch {
-        // ignore
-      }
-      this.applyWidth()
-    })
-    window.addEventListener('resize', () => this.applyWidth())
   }
 
   // --- API key dialog -----------------------------------------------------------------

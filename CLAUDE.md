@@ -15,7 +15,7 @@ main (Node)        src/main/       backend: window, menu, files, API key, Claude
    ▲ IPC
 preload            src/preload/    the bridge: exposes window.readbuddy, nothing else
    ▲
-renderer (Chromium) src/renderer/  the UI: PDF.js viewer, reading ruler, AI chat
+renderer (Chromium) src/renderer/  the UI: PDF.js viewer, reading ruler, AI chat, notes
 shared             src/shared/api.ts   types + IPC channel names used by both sides
 ```
 
@@ -25,6 +25,7 @@ shared             src/shared/api.ts   types + IPC channel names used by both si
 | `src/renderer/` | the UI shell, PDF.js wiring, toolbar, popovers, keyboard | `src/renderer/CLAUDE.md` |
 | `src/renderer/src/ruler/` | reading ruler: PDF text, then lines, then units (line/sentence/paragraph), then the frosted paper | `src/renderer/src/ruler/CLAUDE.md` |
 | `src/renderer/src/ai/` | chat panel, anchors, highlights, page text for Claude, Markdown | `src/renderer/src/ai/CLAUDE.md` |
+| `src/renderer/src/notes/` | the reader's own notes and to-dos (Notes tab) | `src/renderer/src/notes/CLAUDE.md` |
 | `src/shared/api.ts` | every type that crosses IPC, the `ReadBuddyApi` interface, the `IPC` channel names | read it first for any cross-process change |
 | `src/preload/index.ts` | implements `ReadBuddyApi` with `ipcRenderer` | tiny, one entry per API method |
 
@@ -34,9 +35,12 @@ shared             src/shared/api.ts   types + IPC channel names used by both si
   only `src/main/ai.ts` reads it. The UI can set or clear it, never read it.
 - **The renderer has no Node access** (`contextIsolation`, `sandbox`, no `nodeIntegration`).
   Anything needing files, network or the DB goes through IPC.
-- **Every question is anchored.** A question is about a selection (`kind: 'selection'`)
-  or the pages on screen (`kind: 'view'`) (see `Anchor` in `src/shared/api.ts`). Storage,
-  memory, highlights and chat chips all key off anchors.
+- **Every question and note is anchored.** It's about a selection (`kind: 'selection'`)
+  or pages (`kind: 'view'`) (see `Anchor` in `src/shared/api.ts`). Storage, memory,
+  highlights and chips all key off anchors.
+- **Two kinds of "notes", never mixed:** *memory notes* (`notes` table, `memory.ts`) are
+  what Claude writes when compacting; *reader notes* (`reader_notes`, `readerNotes.ts`,
+  the Notes tab) are the reader's own, editable. In the UI they're "memory" and "notes".
 - **The conversation sent to Claude is append-only.** User turns are stored exactly as
   sent (`turns.content`) and replayed byte for byte, so prompt caching keeps working.
   Never rewrite earlier turns; put new context (page text, recalled notes) in the new

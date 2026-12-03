@@ -15,6 +15,9 @@ const PATHS: Record<string, string> = {
   sparkles: 'M11 3.5l1.6 4.4 4.4 1.6-4.4 1.6L11 15.5l-1.6-4.4L5 9.5l4.4-1.6zM18 14l.8 2.2 2.2.8-2.2.8L18 20l-.8-2.2-2.2-.8 2.2-.8z',
   // Settings: two sliders.
   settings: 'M4 7h8.5M17.5 7H20M4 17h2.5M11.5 17H20M15 4.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5zM9 14.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z',
+  // Notes: a page with lines. Edit: a pencil.
+  note: 'M6.5 3.5h8l3.5 3.5v13.5H6.5zM14.5 3.5V7H18M9.5 11h5M9.5 14h5M9.5 17h3',
+  edit: 'M4.5 19.5h4l10-10-4-4-10 10zM13 7l4 4',
   // Side thread: a speech bubble.
   reply: 'M4.5 5.5h15v10h-9l-4.5 3.5v-3.5H4.5z',
   back: 'M19 12H5M11 18l-6-6 6-6',

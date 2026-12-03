@@ -48,7 +48,7 @@ npm start -- ~/books/some.pdf  # build, then open a file straight away
 - **Open:** button, ⌘O / Ctrl+O, or "Open With" on macOS
 - **Zoom:** ⌘+ / ⌘− (Ctrl on Windows/Linux), ⌘0 for fit width
 - **Select & copy text:** just drag; ⌘C copies
-- **Toolbar:** open │ page │ zoom │ page layout (book icon: single page, two pages, or book-style spreads), reading ruler, Ask AI (sparkle icon) │ **Settings** (sliders icon, far right, always there even with no book open): system / light / dark appearance (also under View → Appearance) and the Anthropic API key
+- **Toolbar:** open │ page │ zoom │ page layout (book icon: single page, two pages, or book-style spreads), reading ruler, Notes (page icon), Ask AI (sparkle icon) │ **Settings** (sliders icon, far right, always there even with no book open): system / light / dark appearance (also under View → Appearance) and the Anthropic API key
 
 ## Reading ruler
 
@@ -57,6 +57,7 @@ A sheet of frosted glass over everything below what you're reading, except it kn
 | Key | Does |
 |---|---|
 | `R` | Ruler on / off |
+| `A` / `N` | Ask about / write a note on your selection, or the text above the paper |
 | `↓` `↑` or `J` `K` | Move the paper down / up (crosses pages) |
 | `1` `2` `3` | Move by line / sentence / paragraph |
 | `Shift`+`↓` `↑` or `]` `[` | Jump a whole paragraph |
@@ -71,6 +72,17 @@ A sheet of frosted glass over everything below what you're reading, except it kn
 Sentences come from `Intl.Segmenter` (the browser's built-in sentence splitter), with fixes for abbreviations like "e.g." and tiny fragments; code listings go line by line.
 
 How it finds lines: PDFs don't contain lines, only text fragments at coordinates. `src/renderer/src/ruler/lines.ts` rebuilds them from geometry: it groups fragments by height, detects column gutters, orders lines column by column, and marks paragraph starts by indentation, spacing or a short previous line.
+
+## Notes and to-dos
+
+Your own notes, anchored to the book like questions. Select text and click **Note**, or press **N** to note your selection, the text above the ruler's paper, or else the current page. They live in the **Notes** tab of the side panel (page icon in the toolbar), in reading order under their chapter, and passages you wrote about are highlighted in green (questions are yellow). Click a note's **¶ p. 12** chip to jump to it, or a green highlight to find its note.
+
+- **To-dos:** tick **To-do** while writing a note to give it a checkbox. The **To-dos** filter lists them (open ones first), and the tab shows how many are open.
+- **Claude reads them:** when you ask near a note (same passage, same page, or the page next to it), the note goes along with your question, so Claude knows what you found important or wanted to come back to. Your question then shows a **your notes · 2** chip. A note is sent again only if you edited it or it has left the live conversation. Each note has a ✨ button to ask Claude about its place.
+- **Edit and delete** freely (deleting can be undone for a few seconds).
+- **Export:** **Export…** in the Notes tab (or File → Export Notes…) saves all of a book's notes as Markdown: open to-dos first, then every note by chapter with its passage quoted. Ready for Obsidian or any notes app.
+
+Notes are stored in the same SQLite file as the conversation (`reader_notes` table).
 
 ## Ask AI
 

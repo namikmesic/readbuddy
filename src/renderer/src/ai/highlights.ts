@@ -1,4 +1,6 @@
-// Highlights for passages you asked about, drawn over the PDF pages.
+// Highlights drawn over the PDF pages: passages you asked about (yellow) and
+// passages you wrote notes on (green). Each comes from its own source, so the
+// chat and the notes panel can update their marks without touching the other's.
 //
 // Like the ruler, this is our own layer inside the scroll container (PDF.js
 // rebuilds the insides of its page elements whenever it re-renders, so we can't
@@ -7,11 +9,15 @@
 
 import type { Anchor, PageRect } from '../../../shared/api'
 
-/** Something to highlight: a passage you asked about (id = the question's turn id). */
+/** Something to highlight: a passage you asked about (id = the question's turn id)
+ *  or a note (id = the note's id). */
 export interface Mark {
   id: number
   rects: PageRect[]
 }
+
+/** Who a mark belongs to. Also its CSS class (its colour). */
+export type MarkSource = 'chat' | 'notes'
 
 interface ViewerLike {
   getPageView(index: number): { div: HTMLDivElement } | undefined
@@ -19,8 +25,7 @@ interface ViewerLike {
 
 export class HighlightLayer {
   private readonly layer = document.createElement('div')
-  private marks: Mark[] = []
-  private active: number | null = null
+  private readonly sources = new Map<MarkSource, { marks: Mark[]; active: number | null }>()
 
   constructor(
     private readonly container: HTMLDivElement,
@@ -33,20 +38,19 @@ export class HighlightLayer {
     new ResizeObserver(() => this.redraw()).observe(viewerEl)
   }
 
-  setMarks(marks: Mark[], active: number | null): void {
-    this.marks = marks
-    this.active = active
+  setMarks(source: MarkSource, marks: Mark[], active: number | null): void {
+    this.sources.set(source, { marks, active })
     this.redraw()
   }
 
   redraw(): void {
     this.layer.replaceChildren()
-    for (const mark of this.marks) {
+    for (const [source, { marks, active }] of this.sources) for (const mark of marks) {
       for (const r of mark.rects) {
         const box = this.screenRect(r)
         if (!box) continue
         const el = document.createElement('div')
-        el.className = 'highlight' + (mark.id === this.active ? ' active' : '')
+        el.className = `highlight ${source}` + (mark.id === active ? ' active' : '')
         el.style.transform = `translate(${box.left}px, ${box.top}px)`
         el.style.width = `${box.width}px`
         el.style.height = `${box.height}px`
@@ -55,18 +59,22 @@ export class HighlightLayer {
     }
   }
 
-  /** Which highlight is under this point (for clicking a highlight). */
-  markAt(clientX: number, clientY: number): number | null {
+  /** The highlights under this point, from every source (for clicking a highlight). */
+  marksAt(clientX: number, clientY: number): { source: MarkSource; id: number }[] {
     const c = this.container.getBoundingClientRect()
     const x = clientX - c.left + this.container.scrollLeft
     const y = clientY - c.top + this.container.scrollTop
-    for (const mark of this.marks) {
-      for (const r of mark.rects) {
-        const b = this.screenRect(r)
-        if (b && x >= b.left && x <= b.left + b.width && y >= b.top && y <= b.top + b.height) return mark.id
-      }
+    const hits: { source: MarkSource; id: number }[] = []
+    for (const [source, { marks }] of this.sources) {
+      const mark = marks.find((m) =>
+        m.rects.some((r) => {
+          const b = this.screenRect(r)
+          return b && x >= b.left && x <= b.left + b.width && y >= b.top && y <= b.top + b.height
+        })
+      )
+      if (mark) hits.push({ source, id: mark.id })
     }
-    return null
+    return hits
   }
 
   /** Where a passage is, in the scroll container's content coordinates. */

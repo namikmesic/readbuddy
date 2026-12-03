@@ -53,6 +53,8 @@ export interface Turn {
   recalled?: { pages: number[]; passage?: string }[]
   /** Set on turns in a side thread: the id of the main-conversation question it follows up on. */
   threadId?: number
+  /** User turns: ids of the reader's own notes that were included with this question. */
+  readerNotes?: number[]
 }
 
 /** Everything the backend needs to answer one question. */
@@ -75,6 +77,39 @@ export interface AskStarted {
   assistantTurnId: number
   /** Memory notes the recall hook brought into this question. */
   recalled: { pages: number[]; passage?: string }[]
+  /** The reader's own notes included with this question. */
+  readerNotes: number[]
+}
+
+// --- Reader notes ---------------------------------------------------------------------
+// The reader's own notes and to-dos, anchored to a place in the book like questions.
+// (Not to be confused with memory notes, which Claude writes when compacting.)
+
+export interface ReaderNote {
+  id: number
+  anchor: Anchor
+  /** Chapter title from the PDF outline, when it has one. */
+  chapter?: string
+  text: string
+  /** A to-do (has a checkbox) rather than a plain note. */
+  todo: boolean
+  done: boolean
+  createdAt: number
+  /** Changes when the text or the to-do flag changes (not when it's ticked off). */
+  updatedAt: number
+}
+
+export interface NoteInput {
+  anchor: Anchor
+  chapter?: string
+  text: string
+  todo: boolean
+}
+
+export interface NotePatch {
+  text?: string
+  todo?: boolean
+  done?: boolean
 }
 
 export type AiEvent =
@@ -118,6 +153,18 @@ export interface ReadBuddyApi {
     onChange(callback: (theme: Theme) => void): void
   }
 
+  notes: {
+    /** The book's notes (not deleted), oldest first. */
+    list(bookId: string): Promise<ReaderNote[]>
+    add(bookId: string, note: NoteInput): Promise<ReaderNote>
+    update(bookId: string, id: number, patch: NotePatch): Promise<ReaderNote | null>
+    /** Soft delete, so it can be undone. */
+    remove(bookId: string, id: number): Promise<void>
+    restore(bookId: string, id: number): Promise<void>
+    /** Save the notes as a Markdown file (asks where). Returns the path, or null if cancelled. */
+    exportMarkdown(bookId: string, title: string): Promise<string | null>
+  }
+
   session: {
     /** The book's conversation, oldest first. */
     load(bookId: string): Promise<Turn[]>
@@ -142,6 +189,12 @@ export const IPC = {
   themeGet: 'theme:get',
   themeSet: 'theme:set',
   themeChanged: 'theme:changed',
+  notesList: 'notes:list',
+  notesAdd: 'notes:add',
+  notesUpdate: 'notes:update',
+  notesRemove: 'notes:remove',
+  notesRestore: 'notes:restore',
+  notesExport: 'notes:export',
   sessionLoad: 'session:load',
   sessionDeleteTurns: 'session:delete-turns'
 } as const

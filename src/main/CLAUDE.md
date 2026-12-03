@@ -12,9 +12,10 @@ the SQLite database. The UI reaches it only through IPC (handlers in `index.ts`)
 | `ai.ts` | API key (safeStorage), asking Claude (streaming), compaction trigger, error messages | `ask`, `cancel`, `compact`, `hasKey`, `setKey`, `clearKey` |
 | `session.ts` | the conversation: storing turns, replaying them as API messages (main or a side thread) | `insertTurn`, `finishAnswer`, `loadTurns`, `apiMessages`, `pagesInWindow`, `threadRoot`, `pageRange`, `deleteTurns`, `streamingIds` |
 | `memory.ts` | compaction into per-anchor notes, the recall hook | `recallFor`, `memoryBlock`, `selectForAuto/Manual`, `compactExchanges`, `sessionSummary`, `anchorKey` |
+| `readerNotes.ts` | the reader's own notes/to-dos: CRUD (soft delete), which ones go with a question, Markdown export | `list`, `add`, `update`, `remove`, `restore`, `includeFor`, `notesBlock`, `toMarkdown` |
 | `db.ts` | opens `readbuddy.db`, runs migrations | `getDb` |
 
-Layering: `index.ts` → `ai.ts` → `session.ts` / `memory.ts` → `db.ts`. `session` and
+Layering: `index.ts` → `ai.ts` → `session.ts` / `memory.ts` / `readerNotes.ts` → `db.ts`. `session` and
 `memory` never call Claude; `memory.compactExchanges` receives a client from `ai.ts`.
 
 ## Asking a question (`ai.ask`)
@@ -24,16 +25,31 @@ Layering: `index.ts` → `ai.ts` → `session.ts` / `memory.ts` → `db.ts`. `se
 2. `memory.recallFor(anchor)`: notes for the same passage, then same pages, then
    neighbouring pages, at most 5, skipping notes already recalled in the live window
    (matched by `id@updated_at`).
-3. `composeQuestion`: memory block, then new `<page>` texts, then where the reader is
-   (passage or "I'm looking at…"), then the question. Stored as `turns.content`.
-4. Insert the user turn and an empty assistant turn, add it to `streamingIds`, start `stream()`, and
+3. `readerNotes.includeFor(anchor)`: the reader's own notes on the same passage (rects
+   overlap), same pages, then neighbouring pages, at most 6, skipping any whose current
+   version (`id@updated_at`) is in the live conversation. Recorded in `turns.reader_notes`.
+4. `composeQuestion`: memory block, `<reader_notes>`, new `<page>` texts, where the reader
+   is (passage or "I'm looking at…"), then the question. Stored as `turns.content`.
+5. Insert the user turn and an empty assistant turn, add it to `streamingIds`, start `stream()`, and
    return `AskStarted` right away. The answer streams back as `AiEvent`s.
-5. `stream()`: system prompt + book title, `session.apiMessages` (running summary first,
+6. `stream()`: system prompt + book title, `session.apiMessages` (running summary first,
    then live turns), adaptive thinking, medium effort, top-level `cache_control`,
    server-side refusal fallback. `finish()` writes the answer once. A request is
    registered in `running` before the first await, so Stop always works.
-6. If the prompt (input + cache read + cache write tokens) passed `COMPACT_AT_TOKENS`,
+7. If the prompt (input + cache read + cache write tokens) passed `COMPACT_AT_TOKENS`,
    start `compact(…, 'auto', thread)`.
+
+## Reader notes (`readerNotes.ts`)
+
+The reader's own notes and to-dos. Editable, unlike the conversation, so:
+- `updated_at` is the version. It changes when the text or the to-do flag changes, **not**
+  when a to-do is ticked off (that's `done_at`), so ticking doesn't resend the note.
+- An edited note reaches Claude as a new version in a later question; earlier turns
+  are never rewritten. Deleted notes (`deleted_at`, soft, for Undo) just stop being included.
+- The anchor from the UI is cleaned (`cleanAnchor`) before it's stored.
+- Export: `toMarkdown` (open to-dos first, then by chapter in reading order); the save
+  dialog and file write live in `index.ts`.
+- The summarizer never sees them (they're in `content`, which it doesn't read).
 
 ## Side threads
 
@@ -82,9 +98,10 @@ migration; add a new one.
 
 | Table | Rows |
 |---|---|
-| `turns` | one per message: `role`, `text` (as typed / answer), `action`, `error`, `anchor` JSON, `content` (exactly what Claude was sent), `pages_sent` JSON, `in_window`, `recalled` JSON, `thread_id` (side thread's root question; NULL = main) |
+| `turns` | one per message: `role`, `text` (as typed / answer), `action`, `error`, `anchor` JSON, `content` (exactly what Claude was sent), `pages_sent` JSON, `in_window`, `recalled` JSON, `thread_id` (side thread's root question; NULL = main), `reader_notes` JSON (`[{id, version}]` included) |
 | `notes` | one per (book, anchor key): `kind`, `pages`, `passage`, `rects`, `note`, `source_turns`, `updated_at` (doubles as the version) |
 | `session_state` | per book: the running `summary` |
+| `reader_notes` | the reader's notes: `anchor` JSON, `chapter`, `text`, `todo`, `done_at`, `created_at`, `updated_at` (version), `deleted_at` (soft delete) |
 
 Books are identified by the PDF's fingerprint (`bookId`), not by path.
 
@@ -93,7 +110,7 @@ Books are identified by the PDF's fingerprint (`bookId`), not by path.
 - `mainWindow` is nulled on `closed` (macOS keeps the app alive with no window).
 - Books (command line, macOS Open With, which can arrive before `ready`) are queued in
   `pendingBooks` and sent once the page reports `rendererReady`. `windowReady` resets on reload.
-- Menu items that the UI handles go out as `IPC.command` strings (`'ai-settings'`, `'ai-compact'`).
+- Menu items that the UI handles go out as `IPC.command` strings (`'ai-settings'`, `'ai-compact'`, `'notes-export'`).
 
 ## Gotchas
 

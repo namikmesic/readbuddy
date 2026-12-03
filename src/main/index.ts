@@ -6,10 +6,11 @@
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { IPC, type AskRequest, type OpenedBook, type Theme } from '../shared/api'
+import { IPC, type AskRequest, type NoteInput, type NotePatch, type OpenedBook, type Theme } from '../shared/api'
 import * as ai from './ai'
+import * as readerNotes from './readerNotes'
 import { applyTheme, getTheme, setTheme } from './settings'
 import * as session from './session'
 
@@ -139,6 +140,7 @@ function buildMenu(): void {
       label: 'File',
       submenu: [
         { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => showOpenDialog() },
+        { label: 'Export Notes…', click: () => sendCommand('notes-export') },
         ...(isMac
           ? []
           : [
@@ -208,6 +210,27 @@ ipcMain.handle(IPC.aiCompact, (e, bookId: string, title: string) => {
   })
 })
 ipcMain.handle(IPC.sessionLoad, (_e, bookId: string) => session.loadTurns(bookId))
+
+// The reader's own notes and to-dos.
+ipcMain.handle(IPC.notesList, (_e, bookId: string) => readerNotes.list(bookId))
+ipcMain.handle(IPC.notesAdd, (_e, bookId: string, note: NoteInput) => readerNotes.add(bookId, note))
+ipcMain.handle(IPC.notesUpdate, (_e, bookId: string, id: number, patch: NotePatch) => readerNotes.update(bookId, id, patch))
+ipcMain.handle(IPC.notesRemove, (_e, bookId: string, id: number) => readerNotes.remove(bookId, id))
+ipcMain.handle(IPC.notesRestore, (_e, bookId: string, id: number) => readerNotes.restore(bookId, id))
+ipcMain.handle(IPC.notesExport, async (e, bookId: string, title: string) => {
+  const win = BrowserWindow.fromWebContents(e.sender)
+  // File names can't hold / : etc. on every system.
+  const safe = title.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 100) || 'Book'
+  const options = {
+    title: 'Export notes',
+    defaultPath: join(app.getPath('documents'), `${safe} - notes.md`),
+    filters: [{ name: 'Markdown', extensions: ['md'] }]
+  }
+  const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+  if (result.canceled || !result.filePath) return null
+  await writeFile(result.filePath, readerNotes.toMarkdown(bookId, title), 'utf8')
+  return result.filePath
+})
 ipcMain.handle(IPC.sessionDeleteTurns, (_e, bookId: string, ids: number[]) => session.deleteTurns(bookId, ids))
 
 // The UI tells us when it's listening, so books (command line, Open With) aren't sent too early.

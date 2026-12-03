@@ -52,7 +52,25 @@ const MIGRATIONS: string[] = [
   // 3: side threads. A follow-up on one earlier question, kept out of the main
   // conversation. thread_id = the id of that main question; NULL = main conversation.
   `ALTER TABLE turns ADD COLUMN thread_id INTEGER;
-   CREATE INDEX turns_by_thread ON turns (book_id, thread_id, id);`
+   CREATE INDEX turns_by_thread ON turns (book_id, thread_id, id);`,
+
+  // 4: the reader's own notes and to-dos, anchored like questions. Editable, so
+  // updated_at doubles as a version (what Claude was shown is tracked per turn in
+  // turns.reader_notes as {id, version}). Deleting is soft, so it can be undone.
+  `CREATE TABLE reader_notes (
+     id          INTEGER PRIMARY KEY,
+     book_id     TEXT    NOT NULL,
+     anchor      TEXT    NOT NULL,             -- JSON: where the note is
+     chapter     TEXT,                         -- chapter title, for grouping and export
+     text        TEXT    NOT NULL,
+     todo        INTEGER NOT NULL DEFAULT 0,   -- 1: a to-do
+     done_at     INTEGER,                      -- when the to-do was ticked off
+     created_at  INTEGER NOT NULL,
+     updated_at  INTEGER NOT NULL,             -- text or to-do flag changed
+     deleted_at  INTEGER
+   );
+   CREATE INDEX reader_notes_by_book ON reader_notes (book_id, id);
+   ALTER TABLE turns ADD COLUMN reader_notes TEXT; -- JSON: [{id, version}] of reader notes included`
 ]
 
 let db: DatabaseSync | null = null

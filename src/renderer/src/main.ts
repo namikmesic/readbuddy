@@ -11,9 +11,13 @@ import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/
 import 'pdfjs-dist/web/pdf_viewer.css'
 import './styles.css'
 import type { OpenedBook, Theme } from '../../shared/api'
+import type { Anchor } from '../../shared/api'
+import { BookText } from './ai/bookText'
 import { anchorFromSelection, HighlightLayer } from './ai/highlights'
 import { fillIcons } from './icons'
 import { AiChat } from './ai/chat'
+import { NotesPanel } from './notes/notes'
+import { SidePanel } from './panel'
 import { DEFAULT_RULER, ReadingRuler, type RulerSettings } from './ruler/ruler'
 import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
 import { presetScale, typicalPageSize, type PageSize } from './zoom'
@@ -50,13 +54,14 @@ linkService.setViewer(viewer)
 
 const ruler = new ReadingRuler(container, viewerEl, viewer)
 const highlights = new HighlightLayer(container, viewerEl, viewer)
-const aiChat = new AiChat(highlights, {
-  visiblePages,
-  scrollToContentY: (y) => container.scrollTo({ top: y - container.clientHeight * 0.3, behavior: 'smooth' }),
-  goToPage: (page) => {
-    viewer.currentPageNumber = page
-  }
-})
+const scrollToContentY = (y: number): void => container.scrollTo({ top: y - container.clientHeight * 0.3, behavior: 'smooth' })
+const goToPage = (page: number): void => {
+  viewer.currentPageNumber = page
+}
+// The side panel has two tabs; the chat and the notes each fill one.
+const side = new SidePanel()
+const aiChat = new AiChat(highlights, { visiblePages, scrollToContentY, goToPage, showNote: (id) => notes.show(id) }, side)
+const notes = new NotesPanel(highlights, { scrollToContentY, goToPage, askAbout: (anchor) => aiChat.askAbout(anchor) }, side)
 
 /** Pages on screen (at least a fifth visible), at most three. */
 function visiblePages(): number[] {
@@ -128,7 +133,10 @@ async function openBook(book: OpenedBook): Promise<void> {
     const title = (info as { Title?: string }).Title?.trim()
     $('title').textContent = title ? `${title} — ${book.name}` : book.name
     document.title = title || book.name
-    await aiChat.setBook(doc, fingerprint, title || book.name.replace(/\.pdf$/i, ''))
+    // One page-text reader per book, shared: the chat sends page text, notes need chapter names.
+    const text = new BookText(doc)
+    const bookTitle = title || book.name.replace(/\.pdf$/i, '')
+    await Promise.all([aiChat.setBook(text, fingerprint, bookTitle), notes.setBook(text, fingerprint, bookTitle)])
 
     $('page-count').textContent = `/ ${doc.numPages}`
     pageInput.max = String(doc.numPages)
@@ -394,7 +402,8 @@ $<HTMLInputElement>('ruler-anchor').addEventListener('input', (e) =>
 )
 
 // Clicks in the book. A plain click never moves the ruler (so selecting text is
-// never disturbed); Option/Alt+click does. Clicking a highlight opens its thread.
+// never disturbed); Option/Alt+click does. Clicking a highlight shows its question
+// or note (where both overlap, whichever tab is open wins; otherwise the question).
 container.addEventListener('click', (e) => {
   if (e.detail !== 1 || !window.getSelection()?.isCollapsed) return
   const target = e.target as HTMLElement
@@ -404,24 +413,31 @@ container.addEventListener('click', (e) => {
     if (page) ruler.placeAtPoint(e.clientX, e.clientY, Number(page))
     return
   }
-  const turn = highlights.markAt(e.clientX, e.clientY)
-  if (turn !== null) aiChat.showTurn(turn)
+  const hits = highlights.marksAt(e.clientX, e.clientY)
+  if (!hits.length) return
+  const hit = hits.find((h) => side.showing(h.source)) ?? hits.find((h) => h.source === 'chat') ?? hits[0]
+  if (hit.source === 'notes') notes.show(hit.id)
+  else aiChat.showTurn(hit.id)
 })
 
 // --- Ask AI --------------------------------------------------------------------------
 const aiToggle = $<HTMLButtonElement>('ai-toggle')
-aiChat.onOpenChange = (open) => {
+const notesToggle = $<HTMLButtonElement>('notes-toggle')
+side.onChange((open, tab) => {
   // The book makes room for the panel; "fit width" re-fits through the zoom ResizeObserver.
   document.body.classList.toggle('ai-open', open)
-  aiToggle.setAttribute('aria-pressed', String(open))
-}
+  aiToggle.setAttribute('aria-pressed', String(open && tab === 'chat'))
+  notesToggle.setAttribute('aria-pressed', String(open && tab === 'notes'))
+})
 aiToggle.addEventListener('click', () => aiChat.setOpen(!aiChat.isOpen))
+notesToggle.addEventListener('click', () => side.toggle('notes'))
 window.readbuddy.onCommand((command) => {
   if (command === 'ai-settings') aiChat.openKeyDialog()
   if (command === 'ai-compact') aiChat.compactNow()
+  if (command === 'notes-export') void notes.exportNow()
 })
 
-// A small "Explain / Simpler / Analogy / Ask…" bar appears next to a text selection.
+// A small "Ask / Note" bar appears next to a text selection.
 const popover = $<HTMLDivElement>('ask-popover')
 function hidePopover(): void {
   popover.hidden = true
@@ -445,8 +461,10 @@ popover.addEventListener('mousedown', (e) => e.preventDefault())
 popover.addEventListener('click', (e) => {
   const selection = window.getSelection()
   const anchor = selection && anchorFromSelection(selection)
-  if (!(e.target as HTMLElement).closest('button') || !anchor) return
-  aiChat.askAbout(anchor)
+  const action = (e.target as HTMLElement).closest('button')?.dataset.action
+  if (!action || !anchor) return
+  if (action === 'note') notes.startNew(anchor)
+  else aiChat.askAbout(anchor)
   selection.removeAllRanges()
   hidePopover()
 })
@@ -466,6 +484,17 @@ function askAboutCurrent(): void {
   } else {
     aiChat.setOpen(true) // shows how to ask
   }
+}
+
+/** Write a note about the selected text, else the text above the ruler's paper,
+ *  else the current page. */
+function noteAboutCurrent(): void {
+  const selection = window.getSelection()
+  const anchor: Anchor = (selection && anchorFromSelection(selection)) ||
+    (settings.enabled ? ruler.currentAnchor() : null) || { kind: 'view', pages: [viewer.currentPageNumber] }
+  notes.startNew(anchor)
+  selection?.removeAllRanges()
+  hidePopover()
 }
 
 // --- Keyboard ------------------------------------------------------------------------
@@ -501,6 +530,11 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'a' || e.key === 'A') {
     askAboutCurrent()
+    e.preventDefault()
+    return
+  }
+  if (e.key === 'n' || e.key === 'N') {
+    noteAboutCurrent()
     e.preventDefault()
     return
   }

@@ -6,8 +6,8 @@ decides what Claude actually gets. No API key or Claude calls here.
 
 | File | Responsibility |
 |---|---|
-| `chat.ts` | `AiChat`: the per-book conversation UI (main + side threads), composer, streaming, memory status, key dialog, panel resize |
-| `highlights.ts` | `HighlightLayer` (draws passage highlights, hit-tests clicks) and `anchorFromSelection` |
+| `chat.ts` | `AiChat`: the per-book conversation UI (main + side threads), composer, streaming, memory status, key dialog. Lives in the side panel's chat tab (`SidePanel`, `src/panel.ts`) |
+| `highlights.ts` | `HighlightLayer` (draws highlights per source, `'chat'` yellow / `'notes'` green; hit-tests clicks) and `anchorFromSelection` |
 | `bookText.ts` | `BookText`: page text in reading order (via `ruler/lines.ts`), chapter name from the PDF outline |
 | `markdown.ts` | `renderMarkdown`: marked + DOMPurify, raw HTML shown as text, links open externally |
 
@@ -61,5 +61,8 @@ memory `done`, only the `inWindow` flags are refreshed in place. Don't replace
   selected passage as a quote (3 lines, click to expand), then the question.
   There are no canned questions: the selection popover only has **Ask**, which focuses the input.
   (`turns.action` remains in the DB for questions from older versions.)
-- Highlights: one per distinct passage (deduplicated by rects); clicking one calls `showTurn`.
+- Highlights: one per distinct passage (deduplicated by rects), set with `setMarks('chat', …)`;
+  clicking one calls `showTurn`.
+- Questions that carried the reader's own notes show a `notes-chip` ("your notes · 2",
+  `Turn.readerNotes`); clicking it calls `host.showNote`.
 - Model output is untrusted: always go through `renderMarkdown`, never `innerHTML`.

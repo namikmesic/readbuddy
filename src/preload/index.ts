@@ -39,6 +39,15 @@ const api: ReadBuddyApi = {
     }
   },
 
+  notes: {
+    list: (bookId) => ipcRenderer.invoke(IPC.notesList, bookId),
+    add: (bookId, note) => ipcRenderer.invoke(IPC.notesAdd, bookId, note),
+    update: (bookId, id, patch) => ipcRenderer.invoke(IPC.notesUpdate, bookId, id, patch),
+    remove: (bookId, id) => ipcRenderer.invoke(IPC.notesRemove, bookId, id),
+    restore: (bookId, id) => ipcRenderer.invoke(IPC.notesRestore, bookId, id),
+    exportMarkdown: (bookId, title) => ipcRenderer.invoke(IPC.notesExport, bookId, title)
+  },
+
   session: {
     load: (bookId) => ipcRenderer.invoke(IPC.sessionLoad, bookId),
     deleteTurns: (bookId, ids) => ipcRenderer.invoke(IPC.sessionDeleteTurns, bookId, ids)

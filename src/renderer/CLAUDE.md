@@ -7,14 +7,16 @@ everything outside the page goes through `window.readbuddy` (see `src/shared/api
 
 | Path | Responsibility |
 |---|---|
-| `index.html` | all static markup: toolbar, popovers (`#display-panel` page layout, `#ruler-panel`, `#settings-panel` appearance + API key), `#ai-panel`, `#ask-popover`, `#key-dialog`, CSP |
-| `src/main.ts` | composition root: creates the viewer, ruler, highlights and chat; wires toolbar, popovers, keyboard, clicks, restore |
+| `index.html` | all static markup: toolbar, popovers (`#display-panel` page layout, `#ruler-panel`, `#settings-panel` appearance + API key), the side panel `#ai-panel` (`#panel-tabs`, `#chat-view`, `#notes-view`), `#ask-popover` (Ask / Note), `#key-dialog`, CSP |
+| `src/main.ts` | composition root: creates the viewer, ruler, highlights, side panel, chat and notes; wires toolbar, popovers, keyboard, clicks, restore |
+| `src/panel.ts` | `SidePanel`: the right-hand panel's frame: tabs (`'chat' \| 'notes'`), open/close, resizing. `onChange` listeners |
 | `src/styles.css` | layout, theme tokens (`light-dark()`, `[data-theme]`), components |
 | `src/zoom.ts` | fit-width / fit-page from the book's *typical* page size (not page 1) |
 | `src/storage.ts` | localStorage: ruler settings, per-book position (debounced per book, flushed on `pagehide`) |
 | `src/icons.ts` | inline SVG icons; `data-icon="name"` in HTML, `fillIcons()` fills them |
 | `src/ruler/` | reading ruler (see `src/ruler/CLAUDE.md`) |
 | `src/ai/` | chat, anchors, highlights (see `src/ai/CLAUDE.md`) |
+| `src/notes/` | the reader's notes and to-dos (see `src/notes/CLAUDE.md`) |
 
 ## How the pieces are composed (`main.ts`)
 
@@ -22,8 +24,10 @@ Components take only what they need through small interfaces, not the whole app:
 
 - `ReadingRuler(container, viewerEl, viewer)` and `HighlightLayer(container, viewerEl, viewer)`
   use a `ViewerLike` (just `getPageView`, `currentPageNumber`).
-- `AiChat(highlights, host)` gets a `ChatHost`: `visiblePages()`, `scrollToContentY()`, `goToPage()`.
-- Callbacks go out as properties: `ruler.onMove`, `ruler.onVisibility`, `aiChat.onOpenChange`.
+- `AiChat(highlights, host, side)` gets a `ChatHost`: `visiblePages()`, `scrollToContentY()`, `goToPage()`, `showNote()`.
+- `NotesPanel(highlights, host, side)` gets a `NotesHost`: `scrollToContentY()`, `goToPage()`, `askAbout()`.
+- Both share the `SidePanel` (each owns one tab) and one `BookText` per book (created in `openBook`).
+- Callbacks go out as properties or listeners: `ruler.onMove`, `ruler.onVisibility`, `side.onChange(…)`.
 
 To add a component, follow the same pattern: construct it in `main.ts`, pass a narrow
 interface, expose callbacks rather than reaching into globals.
@@ -44,8 +48,9 @@ interface, expose callbacks rather than reaching into globals.
 ## Input rules
 
 - A plain click never moves the ruler (text selection must stay undisturbed); Alt/Option+click does.
-  Clicking a highlight opens its question in the chat.
-- Single-key shortcuts (R, A, arrows, j/k, 1/2/3) are ignored while typing in
+  Clicking a highlight opens its question or note (`highlights.marksAt` returns every hit;
+  the open tab's source wins, else the question).
+- Single-key shortcuts (R, A, N, arrows, j/k, 1/2/3) are ignored while typing in
   inputs/textarea or with Alt held. Cmd/Ctrl shortcuts: J (chat), = - 0 (zoom).
 
 ## Theming

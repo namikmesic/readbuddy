@@ -248,6 +248,8 @@ body.ruler-on .pdfViewer { padding-bottom: 60vh; }
 
 /* --- Ask AI ------------------------------------------------------------------ */
 :root { --ai-w: clamp(380px, 32vw, 680px); --hl: rgba(255, 213, 74, 0.35); --hl-active: rgba(255, 180, 0, 0.5); }
+/* Notes are green, so they read apart from questions (yellow) on the page. */
+:root { --note-hl: rgba(96, 186, 110, 0.3); --note-hl-active: rgba(60, 160, 80, 0.48); --note: light-dark(#2f7d45, #7fcf92); }
 
 /* The book makes room for the panel. */
 body.ai-open #viewerContainer,
@@ -331,6 +333,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .highlight-layer { position: absolute; top: 0; left: 0; z-index: 5; pointer-events: none; }
 .highlight { position: absolute; top: 0; left: 0; background: var(--hl); mix-blend-mode: multiply; border-radius: 2px; }
 .highlight.active { background: var(--hl-active); }
+.highlight.notes { background: var(--note-hl); }
+.highlight.notes.active { background: var(--note-hl-active); }
 
 /* API key dialog */
 #key-dialog {
@@ -571,3 +575,75 @@ body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user
 }
 .memory-status { color: var(--muted); font-size: 12px; }
 .memory-status.error { color: var(--error); }
+
+
+/* --- Side panel tabs (Ask AI | Notes) ------------------------------------------------ */
+#panel-tabs { flex: none; display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--border); }
+#panel-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: -1px;
+  padding: 6px 10px 7px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+}
+#panel-tabs button:hover { color: var(--text); }
+#panel-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.count-badge { min-width: 16px; padding: 0 5px; border-radius: 999px; background: var(--note); color: var(--bar); font-size: 10.5px; line-height: 16px; text-align: center; }
+#chat-view, #notes-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* --- Notes ------------------------------------------------------------------------- */
+.notes-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 14px 6px; }
+.segmented.small button { flex: none; padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+#notes-status { flex: none; padding: 0 14px 6px; }
+#notes-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+#notes-list:empty { display: none; }
+#notes-empty { flex: 1; padding: 4px 14px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.notes-hint { font-size: 12px; }
+.notes-chapter { margin-top: 6px; color: var(--muted); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--note);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.note.active { box-shadow: 0 0 0 2px var(--note-hl-active); }
+.note.flash { box-shadow: 0 0 0 3px var(--note-hl-active); }
+.note.done { opacity: 0.6; }
+.note.done .note-text { text-decoration: line-through; }
+.note-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.note-head input[type="checkbox"] { margin: 0; accent-color: var(--note); width: 15px; height: 15px; }
+.note-action { width: 24px; height: 24px; padding: 0; color: var(--muted); }
+.note-action .icon-svg { width: 15px; height: 15px; }
+.note-quote { border-left-color: var(--note-hl-active); background: var(--note-hl); }
+.note-text { white-space: pre-wrap; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.note.editing { border-color: var(--note); }
+.note-editor-label { font-size: 12px; font-weight: 600; color: var(--note); }
+.note-input {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bar);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.note-editor-row { display: flex; align-items: center; gap: 8px; }
+.note-editor-row .composer-hint { flex: 1; text-align: right; }
+.todo-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; cursor: pointer; }
+.todo-toggle input { margin: 0; accent-color: var(--note); }
+/* On a question in the chat: your notes went along with it. */
+.notes-chip { padding: 1px 8px; border: none; border-radius: 999px; background: var(--note-hl); color: var(--text); font-size: 11.5px; }
+.notes-chip:hover { background: var(--note-hl-active); border: none; }

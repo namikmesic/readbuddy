@@ -50,6 +50,7 @@
           <button id="ruler-toggle" class="tool" data-icon="ruler" aria-pressed="false" title="Reading ruler (R)" aria-label="Reading ruler"></button>
           <button id="ruler-menu" class="tool chevron" data-icon="chevron" aria-expanded="false" aria-controls="ruler-panel" title="Ruler settings" aria-label="Ruler settings"></button>
         </div>
+        <button id="notes-toggle" class="tool" data-icon="note" aria-pressed="false" title="Notes (N to add one)" aria-label="Notes"></button>
         <button id="ai-toggle" class="tool" data-icon="sparkles" aria-pressed="false" title="Ask AI (⌘J)" aria-label="Ask AI"></button>
       </div>
 
@@ -142,8 +143,14 @@
 
     <button id="back-to-ruler" class="pill" hidden>↓ Back to reading position</button>
 
-    <!-- Ask AI: one conversation per book, plus side threads on single questions. -->
-    <aside id="ai-panel" hidden aria-label="Ask AI">
+    <!-- The side panel: Ask AI (one conversation per book, plus side threads) and Notes. -->
+    <aside id="ai-panel" hidden aria-label="Side panel">
+      <div id="panel-tabs" role="tablist">
+        <button data-tab="chat" role="tab" aria-selected="true">Ask AI</button>
+        <button data-tab="notes" role="tab" aria-selected="false">Notes <span id="notes-count" class="count-badge" hidden></span></button>
+      </div>
+
+      <div id="chat-view">
       <!-- Shown while a side thread is open. -->
       <div id="thread-bar" hidden>
         <button id="thread-back" class="tool" data-icon="back" title="Back to the main conversation (Esc)" aria-label="Back to the main conversation"></button>
@@ -164,11 +171,31 @@
           <button id="chat-send" class="primary">Send</button>
         </div>
       </div>
+      </div>
+
+      <div id="notes-view" hidden>
+        <div class="notes-head">
+          <div class="segmented small" id="notes-filter">
+            <button data-value="all">All</button>
+            <button data-value="todo">To-dos</button>
+          </div>
+          <span class="spacer"></span>
+          <button id="notes-export" class="link-button" title="Save all notes of this book as a Markdown file">Export…</button>
+        </div>
+        <div id="notes-status" class="memory-status" hidden aria-live="polite"></div>
+        <div id="notes-list"></div>
+        <div id="notes-empty">
+          <p id="notes-empty-all">Your own notes about the book. Select text and click <b>Note</b>, or press <kbd>N</kbd> to note the text above the ruler's paper (or the current page). Tick <b>To-do</b> for things to come back to.</p>
+          <p id="notes-empty-todo" hidden>No to-dos. Tick <b>To-do</b> when you write a note to add one.</p>
+          <p class="notes-hint">Claude reads your notes near where you ask, so it knows what you found important.</p>
+        </div>
+      </div>
     </aside>
 
     <!-- Appears next to a text selection. -->
     <div id="ask-popover" hidden>
       <button data-action="ask" data-icon="sparkles">Ask</button>
+      <button data-action="note" data-icon="note">Note</button>
     </div>
 
     <dialog id="key-dialog">

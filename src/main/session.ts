@@ -34,6 +34,7 @@ interface Row {
   in_window: number
   recalled: string | null
   thread_id: number | null
+  reader_notes: string | null
 }
 
 const toTurn = (r: Row): Turn => ({
@@ -48,7 +49,8 @@ const toTurn = (r: Row): Turn => ({
   ...(r.action ? { action: r.action } : {}),
   ...(r.error ? { error: r.error } : {}),
   ...(r.anchor ? { anchor: JSON.parse(r.anchor) as Anchor } : {}),
-  ...(r.thread_id !== null ? { threadId: r.thread_id } : {})
+  ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
+  ...(r.reader_notes ? { readerNotes: (JSON.parse(r.reader_notes) as { id: number }[]).map((n) => n.id) } : {})
 })
 
 /** "page 5", "pages 5–7" or "pages 3, 9". */
@@ -88,11 +90,13 @@ export function insertTurn(
     pagesSent?: number[]
     recalled?: Recalled[]
     threadId?: number
+    /** Reader notes included in `content`, with the version that was included. */
+    readerNotes?: { id: number; version: number }[]
   }
 ): number {
   const result = getDb()
     .prepare(
-      'INSERT INTO turns (book_id, role, created_at, text, action, anchor, content, pages_sent, recalled, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO turns (book_id, role, created_at, text, action, anchor, content, pages_sent, recalled, thread_id, reader_notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )
     .run(
       bookId,
@@ -104,7 +108,8 @@ export function insertTurn(
       t.content ?? null,
       t.pagesSent ? JSON.stringify(t.pagesSent) : null,
       t.recalled?.length ? JSON.stringify(t.recalled) : null,
-      t.threadId ?? null
+      t.threadId ?? null,
+      t.readerNotes?.length ? JSON.stringify(t.readerNotes) : null
     )
   return Number(result.lastInsertRowid)
 }
