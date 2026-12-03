@@ -10,6 +10,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { IPC, type AskRequest, type NoteInput, type NotePatch, type OpenedBook, type Theme } from '../shared/api'
 import * as ai from './ai'
+import * as noteTools from './noteTools'
 import * as readerNotes from './readerNotes'
 import { applyTheme, getTheme, setTheme } from './settings'
 import * as session from './session'
@@ -203,6 +204,7 @@ ipcMain.handle(IPC.aiAsk, (e, req: AskRequest) => {
   })
 })
 ipcMain.on(IPC.aiCancel, (_e, requestId: string) => ai.cancel(requestId))
+ipcMain.handle(IPC.aiUndoNoteChange, (_e, bookId: string, turnId: number, index: number) => noteTools.undoChange(bookId, turnId, index))
 ipcMain.handle(IPC.aiCompact, (e, bookId: string, title: string) => {
   const sender = e.sender
   void ai.compact(bookId, title, 'manual', (event) => {

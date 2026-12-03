@@ -10,12 +10,13 @@ the SQLite database. The UI reaches it only through IPC (handlers in `index.ts`)
 | `index.ts` | window lifecycle, menus, IPC handlers, opening books | (none: entry point) |
 | `settings.ts` | app-wide settings JSON (theme), applied before the window exists | `getTheme`, `setTheme`, `applyTheme` |
 | `ai.ts` | API key (safeStorage), asking Claude (streaming), compaction trigger, error messages | `ask`, `cancel`, `compact`, `hasKey`, `setKey`, `clearKey` |
-| `session.ts` | the conversation: storing turns, replaying them as API messages (main or a side thread) | `insertTurn`, `finishAnswer`, `loadTurns`, `apiMessages`, `pagesInWindow`, `threadRoot`, `pageRange`, `deleteTurns`, `streamingIds` |
+| `session.ts` | the conversation: storing turns, replaying them as API messages (main or a side thread) | `insertTurn`, `finishAnswer`, `loadTurns`, `apiMessages`, `pagesInWindow`, `threadRoot`, `pageRange`, `deleteTurns`, `streamingIds`, `saveToolRound`, `noteChanges`, `setNoteChanges` |
 | `memory.ts` | compaction into per-anchor notes, the recall hook | `recallFor`, `memoryBlock`, `selectForAuto/Manual`, `compactExchanges`, `sessionSummary`, `anchorKey` |
-| `readerNotes.ts` | the reader's own notes/to-dos: CRUD (soft delete), which ones go with a question, Markdown export | `list`, `add`, `update`, `remove`, `restore`, `includeFor`, `notesBlock`, `toMarkdown` |
+| `readerNotes.ts` | the reader's own notes/to-dos: CRUD (soft delete), authorship, which ones go with a question, search, Undo helpers, Markdown export | `list`, `get`, `add`, `update`, `remove`, `restore`, `find`, `revert`, `undelete`, `includeFor`, `notesBlock`, `toMarkdown` |
+| `noteTools.ts` | Claude's note tools: definitions (`NOTE_TOOLS`), input validation, running one (`runTool`), Undo of a change (`undoChange`) | `NOTE_TOOLS`, `runTool`, `undoChange` |
 | `db.ts` | opens `readbuddy.db`, runs migrations | `getDb` |
 
-Layering: `index.ts` → `ai.ts` → `session.ts` / `memory.ts` / `readerNotes.ts` → `db.ts`. `session` and
+Layering: `index.ts` → `ai.ts` → `noteTools.ts` → `session.ts` / `memory.ts` / `readerNotes.ts` → `db.ts`. `session` and
 `memory` never call Claude; `memory.compactExchanges` receives a client from `ai.ts`.
 
 ## Asking a question (`ai.ask`)
@@ -38,6 +39,39 @@ Layering: `index.ts` → `ai.ts` → `session.ts` / `memory.ts` / `readerNotes.t
    registered in `running` before the first await, so Stop always works.
 7. If the prompt (input + cache read + cache write tokens) passed `COMPACT_AT_TOKENS`,
    start `compact(…, 'auto', thread)`.
+
+## Tool use (`stream()` + `noteTools.ts`)
+
+Every request carries `NOTE_TOOLS` (find/add/update/delete note; `strict`,
+`eager_input_streaming`, `tool_choice` left at auto: forcing a tool is a 400 on this
+model). `stream()` is a loop: while the reply stops with `tool_use`, run the calls, send
+all results in **one** user message, request again. At most `MAX_TOOL_ROUNDS`.
+
+- **History is built once per answer** (`apiMessages` before the loop), so every round
+  sends the same prefix even if a compaction lands meanwhile.
+- **Two copies of the rounds:** `live` keeps thinking blocks (Claude needs them back
+  mid-loop; they're bound to the exact prefix), `stored` drops them. `stored` is saved
+  to `turns.blocks` after every round and replayed by `apiMessages` from then on. Dropping
+  *all* thinking from finished answers is allowed by the history check and identical on
+  every replay. Cost: the last answer is re-cached once on the next question.
+- **`echo()`** prepares content to send back: no empty text blocks; after a server-side
+  fallback, nothing but text from before the last `fallback` block (the block stays in
+  place); tool calls only if we ran them. Only calls that survive `echo()` run.
+- **Don't run tools** unless `stop_reason === 'tool_use'` (after `max_tokens`/`refusal` a
+  call can be half-written). Input is validated in `runTool` (strict schemas, plus eager
+  streaming means the server doesn't buffer-validate); bad input comes back as an
+  `is_error` result with `INVALID_JSON`, so Claude can retry.
+- **Stopped mid-answer:** the rounds so far are kept; the partial text of the unfinished
+  round is appended. A stored answer may end with tool results; the next question then
+  joins that user message (allowed: results first, then the text).
+- **What Claude saw:** note versions in tool results are recorded in the assistant turn's
+  `reader_notes`, so `includeFor` doesn't send them again while the answer is live.
+- **Changes** (`NoteChange`: added/updated/deleted, before/after) go to `turns.note_changes`
+  and to the UI as `{type:'notes'}` events. `undoChange` reverts one, refusing if the note
+  was changed since (never overwrite the reader's edit); undoing a delete bumps the
+  version so Claude is shown the note again.
+- **Authorship:** `reader_notes.by_claude` is set when Claude adds a note or changes its
+  text, cleared when the reader edits the text. To-do flags and ticks don't count.
 
 ## Reader notes (`readerNotes.ts`)
 
@@ -98,10 +132,10 @@ migration; add a new one.
 
 | Table | Rows |
 |---|---|
-| `turns` | one per message: `role`, `text` (as typed / answer), `action`, `error`, `anchor` JSON, `content` (exactly what Claude was sent), `pages_sent` JSON, `in_window`, `recalled` JSON, `thread_id` (side thread's root question; NULL = main), `reader_notes` JSON (`[{id, version}]` included) |
+| `turns` | one per message: `role`, `text` (as typed / answer, all rounds' text), `action`, `error`, `anchor` JSON, `content` (exactly what Claude was sent), `pages_sent` JSON, `in_window`, `recalled` JSON, `thread_id` (side thread's root question; NULL = main), `reader_notes` JSON (`[{id, version}]` included, or seen in tool results), `blocks` JSON (answers that used tools: the API messages, no thinking), `note_changes` JSON |
 | `notes` | one per (book, anchor key): `kind`, `pages`, `passage`, `rects`, `note`, `source_turns`, `updated_at` (doubles as the version) |
 | `session_state` | per book: the running `summary` |
-| `reader_notes` | the reader's notes: `anchor` JSON, `chapter`, `text`, `todo`, `done_at`, `created_at`, `updated_at` (version), `deleted_at` (soft delete) |
+| `reader_notes` | the reader's notes: `anchor` JSON, `chapter`, `text`, `todo`, `done_at`, `created_at`, `updated_at` (version, only goes up), `deleted_at` (soft delete), `by_claude` |
 
 Books are identified by the PDF's fingerprint (`bookId`), not by path.
 

@@ -12,12 +12,19 @@
 // thread is about, then the thread's own turns. So the main prefix (already
 // cached by the last main question) is reused, and the main conversation never
 // sees the thread.
+//
+// Answers that used tools (Claude changing the reader's notes) are more than one
+// API message: Claude's tool calls, our tool results, then its reply. Those are
+// stored in `blocks` exactly as they were sent and replayed as they are, minus
+// thinking. (Thinking blocks are only needed while a tool round is still going;
+// dropping all of them from finished answers is allowed and keeps every replay
+// identical, which the API checks on newer models and caching relies on.)
 
 import type Anthropic from '@anthropic-ai/sdk'
 import { app } from 'electron'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Anchor, Turn } from '../shared/api'
+import type { Anchor, NoteChange, Turn } from '../shared/api'
 import { getDb } from './db'
 import { sessionSummary, type Recalled } from './memory'
 
@@ -35,6 +42,8 @@ interface Row {
   recalled: string | null
   thread_id: number | null
   reader_notes: string | null
+  blocks: string | null
+  note_changes: string | null
 }
 
 const toTurn = (r: Row): Turn => ({
@@ -50,7 +59,8 @@ const toTurn = (r: Row): Turn => ({
   ...(r.error ? { error: r.error } : {}),
   ...(r.anchor ? { anchor: JSON.parse(r.anchor) as Anchor } : {}),
   ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
-  ...(r.reader_notes ? { readerNotes: (JSON.parse(r.reader_notes) as { id: number }[]).map((n) => n.id) } : {})
+  ...(r.reader_notes && r.role === 'user' ? { readerNotes: (JSON.parse(r.reader_notes) as { id: number }[]).map((n) => n.id) } : {}),
+  ...(r.note_changes ? { noteChanges: JSON.parse(r.note_changes) as NoteChange[] } : {})
 })
 
 /** "page 5", "pages 5–7" or "pages 3, 9". */
@@ -118,6 +128,31 @@ export function finishAnswer(id: number, text: string, error?: string): void {
   getDb().prepare('UPDATE turns SET text = ?, error = ? WHERE id = ?').run(text, error ?? null, id)
 }
 
+/** Save an answer's progress after each tool round: the API messages so far (thinking
+ *  removed), the note changes, and which note versions Claude has now seen (so
+ *  they aren't sent to it again while this answer is in the live conversation). */
+export function saveToolRound(
+  id: number,
+  blocks: Anthropic.Beta.BetaMessageParam[],
+  changes: NoteChange[],
+  seen: { id: number; version: number }[]
+): void {
+  getDb()
+    .prepare('UPDATE turns SET blocks = ?, note_changes = ?, reader_notes = ? WHERE id = ?')
+    .run(JSON.stringify(blocks), changes.length ? JSON.stringify(changes) : null, seen.length ? JSON.stringify(seen) : null, id)
+}
+
+export function noteChanges(bookId: string, id: number): NoteChange[] {
+  const row = getDb().prepare('SELECT note_changes FROM turns WHERE book_id = ? AND id = ?').get(bookId, id) as
+    | { note_changes: string | null }
+    | undefined
+  return row?.note_changes ? (JSON.parse(row.note_changes) as NoteChange[]) : []
+}
+
+export function setNoteChanges(bookId: string, id: number, changes: NoteChange[]): void {
+  getDb().prepare('UPDATE turns SET note_changes = ? WHERE book_id = ? AND id = ?').run(JSON.stringify(changes), bookId, id)
+}
+
 export function deleteTurns(bookId: string, ids: number[]): void {
   const stmt = getDb().prepare('DELETE FROM turns WHERE book_id = ? AND id = ?')
   for (const id of ids) stmt.run(bookId, id)
@@ -163,6 +198,10 @@ export function apiMessages(bookId: string, beforeId: number, threadId?: number)
   const replay = (list: Row[]): void => {
     for (const r of list) {
       if (r.role === 'user') out.push({ role: 'user', content: r.content ?? r.text })
+      // An answer that used tools: its messages as stored. It may end with our tool
+      // results (if it was stopped after a tool ran); the next question then joins
+      // that user message, which the API allows (results first, then the text).
+      else if (r.blocks) out.push(...(JSON.parse(r.blocks) as Anthropic.Beta.BetaMessageParam[]))
       // Failed or empty answers are left out; two user messages in a row are fine
       // (the API joins them into one).
       else if (r.text.trim()) out.push({ role: 'assistant', content: r.text })

@@ -134,6 +134,8 @@ interface TurnRow {
   anchor: string | null
   content: string | null
   thread_id: number | null
+  /** Answers that used tools: the API messages (tool calls and results count toward size). */
+  blocks: string | null
 }
 
 interface Exchange {
@@ -168,7 +170,7 @@ Return every group key exactly as given.`
  *  belongs to the latest question *of its own conversation*. */
 function liveExchanges(bookId: string): Exchange[] {
   const rows = getDb()
-    .prepare('SELECT id, role, text, action, anchor, content, thread_id FROM turns WHERE book_id = ? AND in_window = 1 ORDER BY id')
+    .prepare('SELECT id, role, text, action, anchor, content, thread_id, blocks FROM turns WHERE book_id = ? AND in_window = 1 ORDER BY id')
     .all(bookId) as unknown as TurnRow[]
   const exchanges: Exchange[] = []
   const latest = new Map<number | null, Exchange>()
@@ -212,7 +214,7 @@ const answered = (e: Exchange): boolean => e.answers.some((a) => a.text.trim())
  *  ones as fit in KEEP_CHARS; compact the rest. */
 export function selectForAuto(bookId: string, keep: Keep): Exchange[] {
   const size = (e: Exchange): number =>
-    (e.question.content ?? e.question.text).length + e.answers.reduce((n, a) => n + a.text.length, 0)
+    (e.question.content ?? e.question.text).length + e.answers.reduce((n, a) => n + (a.blocks ?? a.text).length, 0)
   return select(
     bookId,
     (main) => {

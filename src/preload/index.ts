@@ -28,7 +28,8 @@ const api: ReadBuddyApi = {
     compact: (bookId, title) => ipcRenderer.invoke(IPC.aiCompact, bookId, title),
     onEvent: (callback) => {
       ipcRenderer.on(IPC.aiEvent, (_event, e: AiEvent) => callback(e))
-    }
+    },
+    undoNoteChange: (bookId, turnId, index) => ipcRenderer.invoke(IPC.aiUndoNoteChange, bookId, turnId, index)
   },
 
   theme: {

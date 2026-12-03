@@ -647,3 +647,36 @@ body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user
 /* On a question in the chat: your notes went along with it. */
 .notes-chip { padding: 1px 8px; border: none; border-radius: 999px; background: var(--note-hl); color: var(--text); font-size: 11.5px; }
 .notes-chip:hover { background: var(--note-hl-active); border: none; }
+/* A note whose words Claude wrote (at the reader's request). */
+.by-claude { display: inline-flex; color: var(--muted); }
+.by-claude .icon-svg { width: 13px; height: 13px; }
+
+/* --- Changes Claude made to notes, under its answer ----------------------------------- */
+.note-changes { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.note-change {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--note);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 13px;
+}
+.note-change.deleted { border-left-color: var(--muted); }
+.note-change.undone { opacity: 0.55; }
+.note-change.busy { opacity: 0.7; pointer-events: none; }
+.note-change-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.note-change-head .icon-svg { width: 14px; height: 14px; color: var(--note); flex: none; }
+.note-change.deleted .note-change-head .icon-svg { color: var(--muted); }
+.note-change-label { font-weight: 600; font-size: 12.5px; }
+.note-change-head .anchor-chip:disabled { opacity: 0.6; cursor: default; }
+.note-change-undo { padding: 1px 9px; font-size: 12px; }
+.note-change-undone { color: var(--muted); font-size: 12px; }
+.note-change-old,
+.note-change-new,
+.note-change-same { white-space: pre-wrap; line-height: 1.45; overflow-wrap: anywhere; }
+.note-change-old { color: var(--muted); text-decoration: line-through; }
+.note-change.deleted .note-change-old { text-decoration: line-through; }
+.note-change.undone .note-change-new { text-decoration: line-through; }

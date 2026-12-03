@@ -18,6 +18,9 @@ export are in `src/main/readerNotes.ts` (see `src/main/CLAUDE.md`).
 - `save()` claims `saving` before the first await (Enter twice can't add twice) and asks
   `BookText.chapter()` for the chapter name, stored with the note.
 - Delete is a soft delete on the backend; the status line offers Undo (`restore`).
+- Claude can change notes (when asked, via tools). The chat calls `refresh(bookId)` when
+  that happens or a change is undone; a draft survives unless its note was deleted.
+- `byClaude` notes show a small sparkle (`.by-claude`): Claude wrote the words last.
 
 ## Rules
 

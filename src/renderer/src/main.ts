@@ -60,7 +60,7 @@ const goToPage = (page: number): void => {
 }
 // The side panel has two tabs; the chat and the notes each fill one.
 const side = new SidePanel()
-const aiChat = new AiChat(highlights, { visiblePages, scrollToContentY, goToPage, showNote: (id) => notes.show(id) }, side)
+const aiChat = new AiChat(highlights, { visiblePages, scrollToContentY, goToPage, showNote: (id) => notes.show(id), notesChanged: (bookId) => void notes.refresh(bookId) }, side)
 const notes = new NotesPanel(highlights, { scrollToContentY, goToPage, askAbout: (anchor) => aiChat.askAbout(anchor) }, side)
 
 /** Pages on screen (at least a fifth visible), at most three. */

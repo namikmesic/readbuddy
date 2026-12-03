@@ -66,3 +66,8 @@ memory `done`, only the `inWindow` flags are refreshed in place. Don't replace
 - Questions that carried the reader's own notes show a `notes-chip` ("your notes · 2",
   `Turn.readerNotes`); clicking it calls `host.showNote`.
 - Model output is untrusted: always go through `renderMarkdown`, never `innerHTML`.
+- Answers where Claude changed notes show `.note-change` cards under the text
+  (`Turn.noteChanges`, live via the `notes` event): what happened, the place chip
+  (`host.showNote`), old text struck through / new text (plain `textContent`), Undo
+  (`ai.undoNoteChange`, then `host.notesChanged` so the Notes tab reloads). Undone cards
+  fade and say so; the state is stored, so it survives a restart.

@@ -7,6 +7,8 @@
 // you ask (the backend adds them to the question, see src/main/readerNotes.ts).
 //
 // Notes are saved as soon as you press Save; deleting can be undone for a few seconds.
+// Claude can change notes too when asked (the chat shows those changes, with Undo);
+// notes whose words Claude wrote last carry a small sparkle.
 
 import type { Anchor, ReaderNote } from '../../../shared/api'
 import type { BookText } from '../ai/bookText'
@@ -82,6 +84,18 @@ export class NotesPanel {
     const notes = await window.readbuddy.notes.list(bookId)
     if (this.bookId !== bookId) return // another book was opened meanwhile
     this.notes = notes
+    this.render()
+  }
+
+  /** Reload the notes (Claude changed some). A note being edited keeps its draft,
+   *  unless the note itself is gone. */
+  async refresh(bookId: string): Promise<void> {
+    if (bookId !== this.bookId) return
+    const notes = await window.readbuddy.notes.list(bookId)
+    if (this.bookId !== bookId) return
+    this.notes = notes
+    const e = this.editing
+    if (e?.kind === 'edit' && !notes.some((n) => n.id === e.id)) this.editing = null
     this.render()
   }
 
@@ -262,6 +276,13 @@ export class NotesPanel {
       head.append(box)
     }
     head.append(this.placeChip(note.anchor, () => this.jumpTo(note)))
+    if (note.byClaude) {
+      const by = document.createElement('span')
+      by.className = 'by-claude'
+      by.append(icon('sparkles'))
+      by.title = 'Written by Claude, at your request. Editing the text makes it yours.'
+      head.append(by)
+    }
     const spacer = document.createElement('span')
     spacer.className = 'spacer'
     head.append(

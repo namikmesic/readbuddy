@@ -70,7 +70,16 @@ const MIGRATIONS: string[] = [
      deleted_at  INTEGER
    );
    CREATE INDEX reader_notes_by_book ON reader_notes (book_id, id);
-   ALTER TABLE turns ADD COLUMN reader_notes TEXT; -- JSON: [{id, version}] of reader notes included`
+   ALTER TABLE turns ADD COLUMN reader_notes TEXT; -- JSON: [{id, version}] of reader notes included`,
+
+  // 5: Claude can change the reader's notes with tools. An answer that used tools is
+  // several API messages (Claude's tool calls, our results, its reply): `blocks` keeps
+  // them exactly as sent, so they replay byte for byte. `note_changes` is what the
+  // tools did (for the change cards and Undo). by_claude marks notes whose words
+  // were last written by Claude.
+  `ALTER TABLE turns ADD COLUMN blocks TEXT;        -- JSON: assistant turns that used tools: the API messages
+   ALTER TABLE turns ADD COLUMN note_changes TEXT;  -- JSON: NoteChange[] made by this answer
+   ALTER TABLE reader_notes ADD COLUMN by_claude INTEGER NOT NULL DEFAULT 0;`
 ]
 
 let db: DatabaseSync | null = null

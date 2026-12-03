@@ -11,8 +11,12 @@
 // in its own thread (like replying in a thread in a chat app). The panel then shows
 // just that question and its follow-ups; Back returns to the main conversation.
 // The backend keeps thread turns out of the main conversation Claude sees.
+//
+// Note changes: when the reader asks, Claude can add, change or delete their notes
+// (tools in src/main/noteTools.ts). Each change shows as a card under the answer,
+// with Undo. The Notes tab is told to reload (ChatHost.notesChanged).
 
-import type { AiEvent, Anchor, Turn } from '../../../shared/api'
+import type { AiEvent, Anchor, NoteChange, Turn } from '../../../shared/api'
 import { icon } from '../icons'
 import type { SidePanel } from '../panel'
 import type { BookText } from './bookText'
@@ -37,6 +41,8 @@ export interface ChatHost {
   goToPage(page: number): void
   /** Show one of the reader's notes in the Notes tab. */
   showNote(id: number): void
+  /** Claude changed the book's notes (or one of its changes was undone): reload them. */
+  notesChanged(bookId: string): void
 }
 
 export class AiChat {
@@ -347,6 +353,17 @@ export class AiChat {
       void this.onMemory(e)
       return
     }
+    if (e.type === 'notes') {
+      // Can arrive for another book's answer still running in the background: its
+      // notes changed all the same, but only this book's chat shows the cards.
+      this.host.notesChanged(e.bookId)
+      if (e.bookId !== this.bookId) return
+      const turn = this.turns.find((t) => t.id === e.turnId)
+      if (!turn) return
+      turn.noteChanges = [...(turn.noteChanges ?? []), ...e.changes]
+      this.render()
+      return
+    }
     if (!this.streaming || e.requestId !== this.streaming.requestId) return
     const { turn } = this.streaming
     if (e.type === 'delta') {
@@ -551,6 +568,12 @@ export class AiChat {
       el.append(thinking)
     }
     el.classList.toggle('streaming', isStreaming)
+    if (turn.noteChanges?.length) {
+      const changes = document.createElement('div')
+      changes.className = 'note-changes'
+      turn.noteChanges.forEach((c, i) => changes.append(this.changeCard(turn, c, i)))
+      el.append(changes)
+    }
     if (turn.error) {
       const err = document.createElement('div')
       err.className = 'msg-error'
@@ -564,6 +587,88 @@ export class AiChat {
       }
       el.append(err)
     }
+  }
+
+  /** A change Claude made to a note: what it did, where, the text (old struck
+   *  through, new below), and Undo. */
+  private changeCard(turn: Turn, c: NoteChange, index: number): HTMLElement {
+    const card = document.createElement('div')
+    card.className = `note-change ${c.action}`
+    card.classList.toggle('undone', Boolean(c.undone))
+
+    const head = document.createElement('div')
+    head.className = 'note-change-head'
+    const onlyTicked = c.action === 'updated' && c.before && c.after && c.before.text === c.after.text && c.before.todo === c.after.todo
+    const label =
+      c.action === 'added'
+        ? c.after?.todo ? 'Added a to-do' : 'Added a note'
+        : c.action === 'deleted'
+          ? 'Deleted a note'
+          : onlyTicked
+            ? c.after!.done ? 'Ticked off a to-do' : 'Reopened a to-do'
+            : 'Changed a note'
+    head.append(icon(c.action === 'deleted' ? 'trash' : c.action === 'added' ? 'note' : 'edit'))
+    const what = document.createElement('span')
+    what.className = 'note-change-label'
+    what.textContent = label
+    head.append(what)
+    const place = document.createElement('button')
+    place.className = 'anchor-chip'
+    place.textContent = pageLabel(c.pages)
+    place.title = 'Show the note'
+    // A deleted note (still deleted) has nothing to show.
+    place.disabled = c.action === 'deleted' ? !c.undone : c.action === 'added' && Boolean(c.undone)
+    place.addEventListener('click', () => this.host.showNote(c.noteId))
+    head.append(place)
+    const spacer = document.createElement('span')
+    spacer.className = 'spacer'
+    head.append(spacer)
+    if (c.undone) {
+      const done = document.createElement('span')
+      done.className = 'note-change-undone'
+      done.textContent = 'Undone'
+      head.append(done)
+    } else {
+      const undo = document.createElement('button')
+      undo.className = 'note-change-undo'
+      undo.textContent = 'Undo'
+      undo.title = 'Put the note back the way it was'
+      undo.addEventListener('click', () => void this.undoChange(turn, index, card))
+      head.append(undo)
+    }
+    card.append(head)
+
+    // The words. Plain text (textContent): they're notes, not Markdown.
+    const line = (text: string, cls: string): HTMLElement => {
+      const div = document.createElement('div')
+      div.className = cls
+      div.textContent = text
+      return div
+    }
+    if (c.action === 'deleted' && c.before) card.append(line(c.before.text, 'note-change-old'))
+    else if (c.action === 'added' && c.after) card.append(line(c.after.text, 'note-change-new'))
+    else if (c.before && c.after) {
+      if (c.before.text !== c.after.text) card.append(line(c.before.text, 'note-change-old'), line(c.after.text, 'note-change-new'))
+      else card.append(line(c.after.text, 'note-change-same'))
+    }
+    return card
+  }
+
+  private async undoChange(turn: Turn, index: number, card: HTMLElement): Promise<void> {
+    const bookId = this.bookId
+    card.classList.add('busy')
+    const result = await window.readbuddy.ai.undoNoteChange(bookId, turn.id, index)
+    card.classList.remove('busy')
+    if (this.bookId !== bookId) return
+    if (!result.ok) {
+      this.showStatus(`Couldn't undo: ${result.error}`, true)
+      return
+    }
+    const changes = [...(turn.noteChanges ?? [])]
+    changes[index] = { ...changes[index], undone: true }
+    turn.noteChanges = changes
+    this.host.notesChanged(bookId)
+    this.render()
   }
 
   /** An answer's Markdown as HTML, parsed once per version of its text. */

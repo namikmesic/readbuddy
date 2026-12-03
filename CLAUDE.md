@@ -44,7 +44,12 @@ shared             src/shared/api.ts   types + IPC channel names used by both si
 - **The conversation sent to Claude is append-only.** User turns are stored exactly as
   sent (`turns.content`) and replayed byte for byte, so prompt caching keeps working.
   Never rewrite earlier turns; put new context (page text, recalled notes) in the new
-  user turn. Only compaction changes the prefix, on purpose.
+  user turn. Only compaction changes the prefix, on purpose. Answers that used tools are
+  stored as their exact API messages (`turns.blocks`) and replayed as they are, with
+  thinking dropped once the answer is finished. The tool list and system prompt never
+  change between requests (they're part of the prefix).
+- **Claude changes reader notes only through its tools, only when asked**, and every
+  change is shown in the chat with Undo (`src/main/noteTools.ts`).
 - **Side threads stay out of the main conversation.** A thread's request is the main
   conversation + a generated header + the thread (`turns.thread_id`); the main
   conversation never includes thread turns. See `src/main/CLAUDE.md`.
@@ -96,5 +101,8 @@ Dev-only knobs: `READBUDDY_COMPACT_AT` (tokens before auto-compaction, default 1
 - A `recall` tool Claude can call: topic search over memory notes and the book
   (SQLite FTS5 keyword search first, then local embeddings). Position-based injection of
   the current pages stays; retrieval *finds* places, and the page text is still what Claude reads.
+  The tool loop, storage and replay already exist (note tools): it's one more entry in
+  `noteTools.ts`-style definitions plus a `runTool` case. Adding a tool changes the tool
+  list, so every book's cache restarts once.
 - Book indexing for retrieval: reuse `ruler/lines.ts` (reading order, paragraphs), drop
   repeating headers/footers and TOC/index pages, chunk by paragraph with the section path.

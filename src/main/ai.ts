@@ -10,8 +10,9 @@ import { app, safeStorage } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AiEvent, AskRequest, AskStarted, ReaderNote, SetKeyResult } from '../shared/api'
+import type { AiEvent, AskRequest, AskStarted, NoteChange, ReaderNote, SetKeyResult } from '../shared/api'
 import * as memory from './memory'
+import * as noteTools from './noteTools'
 import * as readerNotes from './readerNotes'
 import * as session from './session'
 
@@ -22,6 +23,8 @@ const SYSTEM_PROMPT = `You are ReadBuddy, a reading companion built into a PDF r
 Each of the reader's messages starts with where they are: either a passage they selected, or the pages they're looking at. Text of the pages comes with the message the first time a page is needed; later messages refer back to it.
 
 The reader also writes their own notes and to-dos in the book. Notes near where they ask come with the message in <reader_notes>. They're the reader's words, not yours: use them to see what they found important, what confused them, and what they wanted to come back to. Refer to them when it helps ("in your note on page 12 you wondered…"), but don't just repeat them back.
+
+You can change the reader's notes with tools (find_notes, add_note, update_note, delete_note), but only when the reader asks you to. Never on your own initiative, and never touch notes they didn't ask about. If it isn't clear which note they mean, look with find_notes, and ask if it's still ambiguous rather than guess. After changing notes, say in a sentence what you did; the reader sees each change in the chat and can undo it.
 
 How to answer:
 - Ground the answer in the book pages provided. Use the surrounding text to resolve references ("it", "this", earlier definitions, notation).
@@ -147,12 +150,63 @@ export async function ask(req: AskRequest, send: (event: AiEvent) => void): Prom
   }
 }
 
+/** Tool rounds (Claude calling note tools, us answering) allowed in one answer. */
+const MAX_TOOL_ROUNDS = 8
+
+type Block = Anthropic.Beta.BetaContentBlock
+type Message = Anthropic.Beta.BetaMessageParam
+
+/** An assistant message's content, ready to send back to the API.
+ *  - After a server-side fallback (a safety filter handed the answer to another
+ *    model mid-way), thinking and tool calls from before the last `fallback` block
+ *    must be left out, and the fallback block stays where it was.
+ *  - `thinking`: keep thinking blocks (only during this answer's own tool rounds).
+ *  - `toolUse`: keep tool calls (only ones we ran and answered: a tool_use with no
+ *    tool_result after it is an error). */
+function echo(content: Block[], opts: { thinking: boolean; toolUse: boolean }): Block[] {
+  const lastFallback = content.map((b) => b.type).lastIndexOf('fallback')
+  return content.filter((b, i) => {
+    if (b.type === 'text') return b.text.length > 0 // the API rejects empty text blocks
+    if (b.type === 'fallback') return true
+    if (i < lastFallback) return false
+    if (b.type === 'thinking' || b.type === 'redacted_thinking') return opts.thinking
+    if (b.type === 'tool_use') return opts.toolUse
+    return false // block types we don't use (server tools and the like)
+  })
+}
+
+/** The tool calls to run from a reply: those that survive echo(), i.e. after any fallback. */
+const toolCalls = (content: Block[]): Anthropic.Beta.BetaToolUseBlock[] =>
+  echo(content, { thinking: false, toolUse: true }).filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use')
+
+/** Stream one answer. Usually that's one request. If Claude uses a note tool, it's
+ *  a loop: Claude asks for a tool, we run it and send the result, Claude continues,
+ *  until it answers without asking for another tool. */
 async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) => void): Promise<void> {
+  /** Everything the reader sees: the text of all rounds. */
   let text = ''
+  /** Text of the round being streamed (not yet in `stored`). */
+  let roundText = ''
   let finished = false
+  /** This answer's finished rounds, as stored and replayed later: thinking removed. */
+  const stored: Message[] = []
+  /** The same rounds with thinking, for this answer's own follow-up requests. Claude
+   *  must get its thinking back while a tool round is going on. */
+  const live: Message[] = []
+  const changes: NoteChange[] = []
+  /** Note versions Claude has seen in tool results (id -> version). */
+  const seen = new Map<number, number>()
+  const save = (): void =>
+    session.saveToolRound(answerId, stored, changes, [...seen].map(([id, version]) => ({ id, version })))
+
   const finish = (error?: string): void => {
     if (finished) return
     finished = true
+    if (stored.length) {
+      // Stopped or failed during the last round: keep its text, as a plain answer would.
+      if (roundText.trim()) stored.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] })
+      save()
+    }
     session.finishAnswer(answerId, text, error)
     session.streamingIds.delete(answerId)
     running.delete(req.requestId)
@@ -178,44 +232,96 @@ async function stream(req: AskRequest, answerId: number, send: (event: AiEvent) 
     }
 
     const title = req.book.title.replace(/[<>]/g, '')
-    const stream = client.beta.messages.stream({
-      model: MODEL,
-      max_tokens: 16000,
-      // The book's title is part of the (unchanging) system prompt, so it stays cached.
-      system: `${SYSTEM_PROMPT}\n\nThe book: ${title}`,
-      messages: session.apiMessages(req.bookId, answerId, req.threadId),
-      // Claude decides how much to think; medium effort suits reading questions.
-      thinking: { type: 'adaptive' },
-      output_config: { effort: 'medium' },
-      // Cache the conversation so far: each request rereads it at ~10% of the price.
-      cache_control: { type: 'ephemeral' },
-      // If a safety filter declines the request, the API retries it on a fallback model.
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default'
-    })
-    handle.stream = stream
+    // The conversation before this answer, built once: every round of this answer
+    // must send exactly the same prefix (its thinking blocks are bound to it), even
+    // if a compaction finishes meanwhile.
+    const history = session.apiMessages(req.bookId, answerId, req.threadId)
+    const ctx: noteTools.ToolContext = { bookId: req.bookId, anchor: req.anchor, ...(req.book.chapter ? { chapter: req.book.chapter } : {}) }
 
-    stream.on('text', (delta) => {
-      text += delta
-      send({ type: 'delta', requestId: req.requestId, text: delta })
-    })
+    for (let round = 0; ; round++) {
+      if (handle.stopped) throw new Anthropic.APIUserAbortError()
+      const stream = client.beta.messages.stream({
+        model: MODEL,
+        max_tokens: 16000,
+        // The book's title is part of the (unchanging) system prompt, so it stays cached.
+        system: `${SYSTEM_PROMPT}\n\nThe book: ${title}`,
+        messages: [...history, ...live],
+        // Always the same list (it's part of the cached prefix). tool_choice is left
+        // at "auto": Claude decides; forcing a tool isn't allowed on this model anyway.
+        tools: noteTools.NOTE_TOOLS,
+        // Claude decides how much to think; medium effort suits reading questions.
+        thinking: { type: 'adaptive' },
+        output_config: { effort: 'medium' },
+        // Cache the conversation so far: each request rereads it at ~10% of the price.
+        cache_control: { type: 'ephemeral' },
+        // If a safety filter declines the request, the API retries it on a fallback model.
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default'
+      })
+      handle.stream = stream
+      roundText = ''
 
-    const final = await stream.finalMessage()
-    const refused = final.stop_reason === 'refusal'
-    const error =
-      refused && !text
-        ? 'Claude declined to answer this one.'
-        : final.stop_reason === 'max_tokens'
-          ? text
-            ? 'The answer was cut off (too long).'
-            : 'Claude ran out of room while thinking. Try a narrower question.'
-          : undefined
-    finish(error)
-    send({ type: 'done', requestId: req.requestId, refused, servedBy: final.model, ...(error ? { error } : {}) })
-    // How big was the whole prompt? (Uncached + cached-read + cache-written tokens.)
-    const u = final.usage
-    const promptTokens = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
-    if (promptTokens > memory.COMPACT_AT_TOKENS) void compact(req.bookId, req.book.title, 'auto', send, req.threadId)
+      stream.on('text', (delta) => {
+        // A new round's text starts a new paragraph after the previous round's.
+        if (!roundText && text) delta = `\n\n${delta}`
+        roundText += delta
+        text += delta
+        send({ type: 'delta', requestId: req.requestId, text: delta })
+      })
+
+      const final = await stream.finalMessage()
+      // Only a clean "tool_use" stop runs tools: after max_tokens or a refusal, a tool
+      // call can be cut off half-written, and must not run.
+      const calls = final.stop_reason === 'tool_use' ? toolCalls(final.content) : []
+
+      if (calls.length && round >= MAX_TOOL_ROUNDS) {
+        finish('Stopped: that took Claude too many steps with your notes.')
+        send({ type: 'done', requestId: req.requestId, refused: false, servedBy: final.model, error: 'Stopped: that took Claude too many steps with your notes.' })
+        return
+      }
+
+      if (!calls.length) {
+        // The answer is complete. If it used tools, its last message joins the stored rounds.
+        if (stored.length) {
+          const content = echo(final.content, { thinking: false, toolUse: false })
+          if (content.length) stored.push({ role: 'assistant', content })
+        }
+        roundText = ''
+        const refused = final.stop_reason === 'refusal'
+        const error =
+          refused && !text
+            ? 'Claude declined to answer this one.'
+            : final.stop_reason === 'max_tokens'
+              ? text
+                ? 'The answer was cut off (too long).'
+                : 'Claude ran out of room while thinking. Try a narrower question.'
+              : undefined
+        finish(error)
+        send({ type: 'done', requestId: req.requestId, refused, servedBy: final.model, ...(error ? { error } : {}) })
+        // How big was the whole prompt? (Uncached + cached-read + cache-written tokens.)
+        const u = final.usage
+        const promptTokens = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+        if (promptTokens > memory.COMPACT_AT_TOKENS) void compact(req.bookId, req.book.title, 'auto', send, req.threadId)
+        return
+      }
+
+      // Run the tools. All results go back in one user message, in the same order.
+      const results: Anthropic.Beta.BetaToolResultBlockParam[] = []
+      const roundChanges: NoteChange[] = []
+      for (const call of calls) {
+        const outcome = noteTools.runTool(ctx, call.name, call.input)
+        results.push({ type: 'tool_result', tool_use_id: call.id, content: outcome.content, ...(outcome.isError ? { is_error: true } : {}) })
+        if (outcome.change) roundChanges.push(outcome.change)
+        for (const n of outcome.seen) seen.set(n.id, n.updatedAt)
+      }
+      live.push({ role: 'assistant', content: echo(final.content, { thinking: true, toolUse: true }) }, { role: 'user', content: results })
+      stored.push({ role: 'assistant', content: echo(final.content, { thinking: false, toolUse: true }) }, { role: 'user', content: results })
+      roundText = ''
+      changes.push(...roundChanges)
+      // Saved after every round: the notes already changed, so the record of it must not wait.
+      save()
+      if (roundChanges.length) send({ type: 'notes', requestId: req.requestId, bookId: req.bookId, turnId: answerId, changes: roundChanges })
+    }
   } catch (err) {
     const { message, needsKey } = describeError(err)
     finish(message)

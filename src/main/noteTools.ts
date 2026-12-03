@@ -1,0 +1,273 @@
+// Claude's tools for the reader's notes: find, add, update, delete.
+//
+// How tool use works, in short: every request lists these tools (name, description,
+// JSON schema of the input). When Claude wants one, its reply ends with
+// stop_reason "tool_use" and a tool_use block like
+//   { name: "update_note", input: { id: 12, text: "..." } }
+// We run it here, against the database, and send the outcome back as a tool_result.
+// Claude then carries on (maybe another tool, maybe its answer). The loop lives in
+// ai.ts; this file is only "what the tools are" and "what running one does".
+//
+// Rules that keep the reader's notes theirs:
+//   - Claude is told to change notes only when the reader asks (system prompt + the
+//     descriptions below). Every change shows up in the chat as a card with Undo.
+//   - Ids are checked against the book (readerNotes.get is scoped by book).
+//   - Claude's input is untrusted: it's validated here before anything runs. (With
+//     eager input streaming the API doesn't validate it for us, and a cut-off input
+//     can still parse as a smaller, wrong object.)
+
+import type Anthropic from '@anthropic-ai/sdk'
+import type { Anchor, NoteChange, ReaderNote, UndoResult } from '../shared/api'
+import * as readerNotes from './readerNotes'
+import * as session from './session'
+
+/** Notes returned by one find_notes call, at most. */
+const MAX_FOUND = 40
+
+// --- Definitions ----------------------------------------------------------------------
+// Sent with every request, so they must never change between requests of a book's
+// conversation: the tool list is part of the cached prefix (and of what thinking
+// blocks are bound to). Treat edits here like a system prompt change.
+
+const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[]): Anthropic.Beta.BetaTool => ({
+  name,
+  description,
+  // strict: the API constrains Claude's input to the schema.
+  strict: true,
+  // Stream the input as it's written (no buffering on the server). We validate it ourselves.
+  eager_input_streaming: true,
+  input_schema: { type: 'object', additionalProperties: false, properties, required }
+})
+
+export const NOTE_TOOLS: Anthropic.Beta.BetaTool[] = [
+  tool(
+    'find_notes',
+    "Search the reader's own notes and to-dos in this book. Use it to find the note the reader means before you update or delete it (you need its id), or when they ask what notes they have. Filter by pages, by words in the note or its passage, or both; with no filter it returns all notes. Notes shown to you in <reader_notes> already carry their id.",
+    {
+      pages: { type: 'array', items: { type: 'integer' }, description: 'Only notes on any of these page numbers.' },
+      query: { type: 'string', description: 'Only notes containing all of these words (case-insensitive), in the note text or the passage it is about.' }
+    },
+    []
+  ),
+  tool(
+    'add_note',
+    "Add a note or to-do to the reader's notes. Only when the reader asks you to (\"add a note\", \"make this a to-do\", \"remind me to…\"). Write it the way the reader would: short, in their voice, about the book. By default it's attached to where they asked (their selected passage, or the pages they're looking at).",
+    {
+      text: { type: 'string', description: 'The note itself (plain text).' },
+      todo: { type: 'boolean', description: 'true for a to-do (gets a checkbox), false for a plain note.' },
+      place: {
+        type: 'string',
+        enum: ['question', 'page'],
+        description: '"question": attach it to where the reader asked (their passage or pages). "page": attach it to the page given in `page`.'
+      },
+      page: { type: 'integer', description: 'With place "page": the page number.' }
+    },
+    ['text', 'todo', 'place']
+  ),
+  tool(
+    'update_note',
+    "Change one of the reader's notes: its text, whether it's a to-do, or tick a to-do done/undone. Only when the reader asks. Give just the fields to change. When rewriting, keep what the reader wrote unless they asked you to change it.",
+    {
+      id: { type: 'integer', description: 'The note id (from <reader_notes> or find_notes).' },
+      text: { type: 'string', description: 'The new text (replaces the old one).' },
+      todo: { type: 'boolean', description: 'Make it a to-do (true) or a plain note (false).' },
+      done: { type: 'boolean', description: 'Tick the to-do done (true) or open it again (false).' }
+    },
+    ['id']
+  ),
+  tool(
+    'delete_note',
+    "Delete one of the reader's notes. Only when the reader clearly asks for that note to go. The reader can undo it.",
+    { id: { type: 'integer', description: 'The note id (from <reader_notes> or find_notes).' } },
+    ['id']
+  )
+]
+
+// --- Validating input -----------------------------------------------------------------
+
+type Input = Record<string, unknown>
+
+class InvalidInput extends Error {}
+
+const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v)
+
+function only(input: Input, allowed: string[]): void {
+  for (const key of Object.keys(input)) if (!allowed.includes(key)) throw new InvalidInput(`unknown field "${key}"`)
+}
+function int(input: Input, key: string, required: boolean): number | undefined {
+  const v = input[key]
+  if (v === undefined && !required) return undefined
+  if (!isInt(v)) throw new InvalidInput(`"${key}" must be an integer`)
+  return v
+}
+function str(input: Input, key: string, required: boolean): string | undefined {
+  const v = input[key]
+  if (v === undefined && !required) return undefined
+  if (typeof v !== 'string') throw new InvalidInput(`"${key}" must be a string`)
+  return v
+}
+function bool(input: Input, key: string, required: boolean): boolean | undefined {
+  const v = input[key]
+  if (v === undefined && !required) return undefined
+  if (typeof v !== 'boolean') throw new InvalidInput(`"${key}" must be true or false`)
+  return v
+}
+
+// --- Running a tool -------------------------------------------------------------------
+
+/** What a tool needs to know about the question being answered. */
+export interface ToolContext {
+  bookId: string
+  /** Where the reader asked (for add_note's place "question"). */
+  anchor: Anchor
+  /** Chapter of that place, if known. */
+  chapter?: string
+}
+
+export interface ToolOutcome {
+  /** The tool_result's text. */
+  content: string
+  isError: boolean
+  /** A change to show in the chat (with Undo). */
+  change?: NoteChange
+  /** Notes (with their version) whose current text is now visible to Claude in this result. */
+  seen: readonly ReaderNote[]
+}
+
+/** How a note looks to Claude in a tool result. */
+const forClaude = (n: ReaderNote): Record<string, unknown> => ({
+  id: n.id,
+  pages: [...n.anchor.pages].sort((a, b) => a - b),
+  ...(n.anchor.kind === 'selection' && n.anchor.text ? { passage: n.anchor.text.slice(0, 200) } : {}),
+  ...(n.chapter ? { chapter: n.chapter } : {}),
+  ...(n.todo ? { todo: n.done ? 'done' : 'open' } : {}),
+  ...(n.byClaude ? { written_by: 'claude' } : {}),
+  text: n.text
+})
+
+const state = (n: ReaderNote): { text: string; todo: boolean; done: boolean } => ({ text: n.text, todo: n.todo, done: n.done })
+const json = (v: unknown): string => JSON.stringify(v)
+
+/** Run one tool call. Never throws for Claude's mistakes: those come back as an
+ *  error result, so Claude can correct itself. */
+export function runTool(ctx: ToolContext, name: string, raw: unknown): ToolOutcome {
+  const fail = (message: string): ToolOutcome => ({ content: json({ error: message }), isError: true, seen: [] })
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { content: json({ INVALID_JSON: json(raw) }), isError: true, seen: [] }
+  }
+  const input = raw as Input
+  try {
+    switch (name) {
+      case 'find_notes': {
+        only(input, ['pages', 'query'])
+        const pages = input['pages']
+        if (pages !== undefined && !(Array.isArray(pages) && pages.every(isInt))) throw new InvalidInput('"pages" must be a list of integers')
+        const query = str(input, 'query', false)
+        const found = readerNotes.find(ctx.bookId, { ...(pages ? { pages: pages as number[] } : {}), ...(query ? { query } : {}) })
+        const shown = found.slice(0, MAX_FOUND)
+        return {
+          content: json({ count: found.length, notes: shown.map(forClaude), ...(found.length > shown.length ? { more: found.length - shown.length } : {}) }),
+          isError: false,
+          seen: shown
+        }
+      }
+
+      case 'add_note': {
+        only(input, ['text', 'todo', 'place', 'page'])
+        const text = str(input, 'text', true)!.trim()
+        const todo = bool(input, 'todo', true)!
+        const place = str(input, 'place', true)
+        const page = int(input, 'page', false)
+        if (!text) return fail('The note needs some text.')
+        let anchor: Anchor
+        let chapter: string | undefined
+        if (place === 'question') {
+          anchor = ctx.anchor
+          chapter = ctx.chapter
+        } else if (place === 'page') {
+          if (page === undefined || page < 1) return fail('With place "page", give a page number (1 or more).')
+          anchor = { kind: 'view', pages: [page] }
+          // Same page as the question: same chapter. Otherwise we don't know it here.
+          chapter = ctx.anchor.pages.includes(page) ? ctx.chapter : undefined
+        } else {
+          throw new InvalidInput('"place" must be "question" or "page"')
+        }
+        const note = readerNotes.add(ctx.bookId, { anchor, text, todo, ...(chapter ? { chapter } : {}) }, 'claude')
+        return {
+          content: json({ added: forClaude(note) }),
+          isError: false,
+          change: { action: 'added', noteId: note.id, pages: note.anchor.pages, after: state(note) },
+          seen: [note]
+        }
+      }
+
+      case 'update_note': {
+        only(input, ['id', 'text', 'todo', 'done'])
+        const id = int(input, 'id', true)!
+        const text = str(input, 'text', false)
+        const todo = bool(input, 'todo', false)
+        const done = bool(input, 'done', false)
+        if (text === undefined && todo === undefined && done === undefined) return fail('Nothing to change: give text, todo or done.')
+        if (text !== undefined && !text.trim()) return fail('The text can\'t be empty. To remove a note, use delete_note.')
+        const before = readerNotes.get(ctx.bookId, id)
+        if (!before) return fail(`There's no note with id ${id} in this book. Use find_notes to look it up.`)
+        if (done !== undefined && !(todo ?? before.todo)) return fail('Only a to-do can be ticked done. Set todo: true as well to make it one.')
+        const after = readerNotes.update(ctx.bookId, id, { ...(text !== undefined ? { text } : {}), ...(todo !== undefined ? { todo } : {}), ...(done !== undefined ? { done } : {}) }, 'claude')!
+        const changed = after.text !== before.text || after.todo !== before.todo || after.done !== before.done
+        return {
+          content: json({ updated: forClaude(after), ...(changed ? {} : { note: 'Nothing changed: it already looked like that.' }) }),
+          isError: false,
+          ...(changed
+            ? { change: { action: 'updated' as const, noteId: id, pages: after.anchor.pages, before: { ...state(before), byClaude: before.byClaude }, after: state(after) } }
+            : {}),
+          seen: [after]
+        }
+      }
+
+      case 'delete_note': {
+        only(input, ['id'])
+        const id = int(input, 'id', true)!
+        const note = readerNotes.get(ctx.bookId, id)
+        if (!note) return fail(`There's no note with id ${id} in this book. Use find_notes to look it up.`)
+        readerNotes.remove(ctx.bookId, id)
+        return {
+          content: json({ deleted: id }),
+          isError: false,
+          change: { action: 'deleted', noteId: id, pages: note.anchor.pages, before: { ...state(note), byClaude: note.byClaude } },
+          seen: []
+        }
+      }
+
+      default:
+        return fail(`Unknown tool "${name}".`)
+    }
+  } catch (err) {
+    // Input that doesn't match the schema: send it back as the API docs suggest, so
+    // Claude sees what arrived and can retry.
+    if (err instanceof InvalidInput) return { content: json({ INVALID_JSON: json(raw), problem: err.message }), isError: true, seen: [] }
+    return fail(err instanceof Error ? err.message : String(err))
+  }
+}
+
+// --- Undo ---------------------------------------------------------------------------------
+
+/** Undo change number `index` of answer `turnId` (the reader pressed Undo on its card). */
+export function undoChange(bookId: string, turnId: number, index: number): UndoResult {
+  const changes = session.noteChanges(bookId, turnId)
+  const change = changes[index]
+  if (!change) return { ok: false, error: 'That change is gone.' }
+  if (change.undone) return { ok: true }
+  let problem: string | null = null
+  if (change.action === 'added') {
+    const note = readerNotes.get(bookId, change.noteId)
+    const a = change.after!
+    if (note && (note.text !== a.text || note.todo !== a.todo || note.done !== a.done)) {
+      problem = 'You changed that note since, so it stays. Delete it in the Notes tab if you want it gone.'
+    } else if (note) readerNotes.remove(bookId, change.noteId)
+  } else if (change.action === 'deleted') problem = readerNotes.undelete(bookId, change.noteId)
+  else problem = readerNotes.revert(bookId, change.noteId, change.before!, change.after!)
+  if (problem) return { ok: false, error: problem }
+  changes[index] = { ...change, undone: true }
+  session.setNoteChanges(bookId, turnId, changes)
+  return { ok: true }
+}

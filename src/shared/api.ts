@@ -55,6 +55,8 @@ export interface Turn {
   threadId?: number
   /** User turns: ids of the reader's own notes that were included with this question. */
   readerNotes?: number[]
+  /** Assistant turns: changes Claude made to the reader's notes while answering. */
+  noteChanges?: NoteChange[]
 }
 
 /** Everything the backend needs to answer one question. */
@@ -97,7 +99,23 @@ export interface ReaderNote {
   createdAt: number
   /** Changes when the text or the to-do flag changes (not when it's ticked off). */
   updatedAt: number
+  /** The words were last written by Claude (it added the note or changed its text). */
+  byClaude: boolean
 }
+
+/** One change Claude made to a reader note (with its tools), shown as a card in the
+ *  chat with Undo. `before`/`after` hold what the reader would see. */
+export interface NoteChange {
+  action: 'added' | 'updated' | 'deleted'
+  noteId: number
+  pages: number[]
+  before?: { text: string; todo: boolean; done: boolean; byClaude: boolean }
+  after?: { text: string; todo: boolean; done: boolean }
+  /** The reader pressed Undo. */
+  undone?: boolean
+}
+
+export type UndoResult = { ok: true } | { ok: false; error: string }
 
 export interface NoteInput {
   anchor: Anchor
@@ -116,6 +134,8 @@ export type AiEvent =
   | { type: 'delta'; requestId: string; text: string }
   | { type: 'memory'; bookId: string; state: 'compacting' | 'done' | 'error'; notes?: number; message?: string }
   | { type: 'done'; requestId: string; refused: boolean; servedBy: string; error?: string }
+  /** Claude changed the reader's notes (sent as each tool call runs). */
+  | { type: 'notes'; requestId: string; bookId: string; turnId: number; changes: NoteChange[] }
   | { type: 'error'; requestId: string; message: string; needsKey?: boolean }
 
 /** Appearance: follow the system, or force light / dark. */
@@ -144,6 +164,8 @@ export interface ReadBuddyApi {
     /** Move older turns into memory notes now (normally automatic). */
     compact(bookId: string, title: string): Promise<void>
     onEvent(callback: (event: AiEvent) => void): void
+    /** Undo change number `index` of an answer's note changes. */
+    undoNoteChange(bookId: string, turnId: number, index: number): Promise<UndoResult>
   }
 
   theme: {
@@ -186,6 +208,7 @@ export const IPC = {
   aiCancel: 'ai:cancel',
   aiCompact: 'ai:compact',
   aiEvent: 'ai:event',
+  aiUndoNoteChange: 'ai:undo-note-change',
   themeGet: 'theme:get',
   themeSet: 'theme:set',
   themeChanged: 'theme:changed',

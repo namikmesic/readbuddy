@@ -9,6 +9,10 @@
 //   - Nothing already sent is ever rewritten: an edit shows up as a new version in
 //     a later question. The conversation stays append-only.
 //
+// Claude can change notes too, but only through its tools (noteTools.ts) and only
+// when the reader asks. `by_claude` marks notes whose words Claude wrote last; the
+// reader editing the text clears it.
+//
 // Not to be confused with memory notes (memory.ts), which Claude writes when compacting.
 
 import type { Anchor, NoteInput, NotePatch, PageRect, ReaderNote } from '../shared/api'
@@ -28,7 +32,11 @@ interface Row {
   done_at: number | null
   created_at: number
   updated_at: number
+  by_claude: number
 }
+
+/** Who is making a change: the reader (the Notes tab) or Claude (its tools). */
+export type Author = 'reader' | 'claude'
 
 const toNote = (r: Row): ReaderNote => ({
   id: r.id,
@@ -38,7 +46,8 @@ const toNote = (r: Row): ReaderNote => ({
   todo: r.todo === 1,
   done: r.done_at !== null,
   createdAt: r.created_at,
-  updatedAt: r.updated_at
+  updatedAt: r.updated_at,
+  byClaude: r.by_claude === 1
 })
 
 // --- Storage -------------------------------------------------------------------------
@@ -50,11 +59,21 @@ export function list(bookId: string): ReaderNote[] {
   return rows.map(toNote)
 }
 
-function get(bookId: string, id: number): ReaderNote | null {
+/** A note of this book (not deleted), or null. Scoped by book, so an id from
+ *  another book never matches. */
+export function get(bookId: string, id: number): ReaderNote | null {
   const row = getDb()
     .prepare('SELECT * FROM reader_notes WHERE book_id = ? AND id = ? AND deleted_at IS NULL')
     .get(bookId, id) as unknown as Row | undefined
   return row ? toNote(row) : null
+}
+
+/** Like get(), but also finds deleted notes (for Undo). */
+function getAny(bookId: string, id: number): { note: ReaderNote; deleted: boolean } | null {
+  const row = getDb().prepare('SELECT * FROM reader_notes WHERE book_id = ? AND id = ?').get(bookId, id) as unknown as
+    | (Row & { deleted_at: number | null })
+    | undefined
+  return row ? { note: toNote(row), deleted: row.deleted_at !== null } : null
 }
 
 /** The anchor comes from the UI: keep only the fields we know, so the DB holds clean data. */
@@ -68,17 +87,23 @@ function cleanAnchor(a: Anchor): Anchor {
   return { kind: 'view', pages }
 }
 
-export function add(bookId: string, input: NoteInput): ReaderNote {
+export function add(bookId: string, input: NoteInput, by: Author = 'reader'): ReaderNote {
   const text = input.text.trim()
   if (!text) throw new Error('A note needs some text.')
   const now = Date.now()
   const result = getDb()
-    .prepare('INSERT INTO reader_notes (book_id, anchor, chapter, text, todo, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(bookId, JSON.stringify(cleanAnchor(input.anchor)), input.chapter ?? null, text, input.todo ? 1 : 0, now, now)
+    .prepare('INSERT INTO reader_notes (book_id, anchor, chapter, text, todo, created_at, updated_at, by_claude) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(bookId, JSON.stringify(cleanAnchor(input.anchor)), input.chapter ?? null, text, input.todo ? 1 : 0, now, now, by === 'claude' ? 1 : 0)
   return get(bookId, Number(result.lastInsertRowid))!
 }
 
-export function update(bookId: string, id: number, patch: NotePatch): ReaderNote | null {
+/** Versions must only go up: an edit within the same millisecond as the previous
+ *  one would otherwise look like the old version (and not be sent to Claude again). */
+function nextVersion(note: ReaderNote): number {
+  return Math.max(Date.now(), note.updatedAt + 1)
+}
+
+export function update(bookId: string, id: number, patch: NotePatch, by: Author = 'reader'): ReaderNote | null {
   const note = get(bookId, id)
   if (!note) return null
   const db = getDb()
@@ -87,7 +112,11 @@ export function update(bookId: string, id: number, patch: NotePatch): ReaderNote
   const todo = patch.todo ?? note.todo
   // Only what Claude would read bumps the version; ticking a to-do off doesn't.
   if (text !== note.text || todo !== note.todo) {
-    db.prepare('UPDATE reader_notes SET text = ?, todo = ?, updated_at = ? WHERE id = ?').run(text, todo ? 1 : 0, Date.now(), id)
+    db.prepare('UPDATE reader_notes SET text = ?, todo = ?, updated_at = ? WHERE id = ?').run(text, todo ? 1 : 0, nextVersion(note), id)
+  }
+  // Whoever changed the words last owns them (a to-do flag or a tick doesn't count).
+  if (text !== note.text) {
+    db.prepare('UPDATE reader_notes SET by_claude = ? WHERE id = ?').run(by === 'claude' ? 1 : 0, id)
   }
   if (patch.done !== undefined && patch.done !== note.done) {
     db.prepare('UPDATE reader_notes SET done_at = ? WHERE id = ?').run(patch.done ? Date.now() : null, id)
@@ -101,6 +130,52 @@ export function remove(bookId: string, id: number): void {
 
 export function restore(bookId: string, id: number): void {
   getDb().prepare('UPDATE reader_notes SET deleted_at = NULL WHERE book_id = ? AND id = ?').run(bookId, id)
+}
+
+// --- Undoing Claude's changes ----------------------------------------------------------
+
+/** Put a note back the way it was before Claude changed it (`before`), but only if
+ *  nobody touched it since (`after`): Undo must never overwrite the reader's own edit. */
+export function revert(
+  bookId: string,
+  id: number,
+  before: { text: string; todo: boolean; done: boolean; byClaude: boolean },
+  after: { text: string; todo: boolean; done: boolean }
+): string | null {
+  const current = get(bookId, id)
+  if (!current) return 'That note was deleted since.'
+  if (current.text !== after.text || current.todo !== after.todo || current.done !== after.done) {
+    return 'That note was changed again since, so Undo would lose that.'
+  }
+  update(bookId, id, { text: before.text, todo: before.todo, done: before.done })
+  getDb().prepare('UPDATE reader_notes SET by_claude = ? WHERE id = ?').run(before.byClaude ? 1 : 0, id)
+  return null
+}
+
+/** Bring back a note Claude deleted. It gets a new version, so Claude is shown it
+ *  again next time (it last saw it being deleted). */
+export function undelete(bookId: string, id: number): string | null {
+  const found = getAny(bookId, id)
+  if (!found) return 'That note is gone.'
+  if (!found.deleted) return null
+  getDb().prepare('UPDATE reader_notes SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(nextVersion(found.note), id)
+  return null
+}
+
+// --- Finding notes (for Claude's find_notes tool) -------------------------------------
+
+/** Notes on any of `pages` and/or containing `query` (case-insensitive, in the text
+ *  or the passage), in reading order. No filters: all of them. */
+export function find(bookId: string, filter: { pages?: number[]; query?: string }): ReaderNote[] {
+  const pages = filter.pages?.length ? new Set(filter.pages) : null
+  const words = (filter.query ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+  return list(bookId)
+    .filter((n) => !pages || n.anchor.pages.some((p) => pages.has(p)))
+    .filter((n) => {
+      const hay = `${n.text}\n${n.anchor.text ?? ''}`.toLowerCase()
+      return words.every((w) => hay.includes(w))
+    })
+    .sort(readingOrder)
 }
 
 // --- Including notes with a question -------------------------------------------------
@@ -152,10 +227,11 @@ export function notesBlock(notes: ReaderNote[]): string {
   const items = notes.map((n) => {
     const about = n.anchor.kind === 'selection' && n.anchor.text ? ` passage="${attr(n.anchor.text).slice(0, 160)}"` : ''
     const todo = n.todo ? ` todo="${n.done ? 'done' : 'open'}"` : ''
+    const author = n.byClaude ? ' written_by="claude"' : ''
     const text = n.text.length > MAX_NOTE_CHARS ? `${n.text.slice(0, MAX_NOTE_CHARS)}…` : n.text
-    return `<reader_note about="${pageLabel([...n.anchor.pages].sort((a, b) => a - b))}"${about}${todo}>\n${text.replace(/<\/reader_note>/gi, '')}\n</reader_note>`
+    return `<reader_note id="${n.id}" about="${pageLabel([...n.anchor.pages].sort((a, b) => a - b))}"${about}${todo}${author}>\n${text.replace(/<\/reader_note>/gi, '')}\n</reader_note>`
   })
-  return `<reader_notes>\nNotes the reader wrote themselves about this part of the book (their own words, not yours):\n${items.join('\n')}\n</reader_notes>`
+  return `<reader_notes>\nNotes the reader keeps about this part of the book (their own words, unless written_by="claude": you wrote those at their request):\n${items.join('\n')}\n</reader_notes>`
 }
 
 // --- Export ----------------------------------------------------------------------------
