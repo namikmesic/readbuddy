@@ -52,7 +52,8 @@ shared             src/shared/api.ts   types + IPC channel names used by both si
   change is shown in the chat with Undo (`src/main/noteTools.ts`).
 - **Side threads stay out of the main conversation.** A thread's request is the main
   conversation + a generated header + the thread (`turns.thread_id`); the main
-  conversation never includes thread turns. See `src/main/CLAUDE.md`.
+  conversation never includes thread turns. A thread only digs into its root question's
+  place: another passage starts in the main conversation. See `src/main/CLAUDE.md`.
 - **Positions on a page are fractions (0–1) of the page size** (`PageRect`), so they
   survive zoom and layout changes.
 - **Our overlays (ruler, highlights) live in the scroll container, never inside PDF.js

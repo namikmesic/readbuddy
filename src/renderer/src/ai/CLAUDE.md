@@ -28,7 +28,11 @@ decides what Claude actually gets. No API key or Claude calls here.
 - Thread view: `#thread-bar` (Back, title), the root question and answer (`.thread-root`), a
   divider, then the follow-ups. Follow-ups whose anchor equals the root's don't repeat
   the chip and quote.
-- In a thread, `currentAnchor()` defaults to the root's anchor; a new selection overrides it.
+- **A thread only digs into its root's place.** In a thread, `currentAnchor()` is always the
+  root's anchor (the pill says "Follow-up on …"). `askAbout()` with another place (popover
+  Ask, A, a note's ✨) leaves the thread for the main conversation, keeping the typed text;
+  the same place (`samePlace`) stays in the thread. `send()` forces the root's anchor too,
+  and so does the backend. Plain selection never changes where a question goes.
 - `send(question, anchor, threadId)` captures the thread at send time, so switching views
   while it's sent doesn't misfile the question.
 - `showTurn(id)` (highlight clicks) switches to the conversation the turn is in.

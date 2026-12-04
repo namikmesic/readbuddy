@@ -119,8 +119,12 @@ function composeQuestion(
  *  (in a thread: the main conversation, then the thread). */
 export async function ask(req: AskRequest, send: (event: AiEvent) => void): Promise<AskStarted> {
   const threadId = req.threadId
-  if (threadId !== undefined && !session.threadRoot(req.bookId, threadId)) {
-    throw new Error('That question is gone, so there is no thread to reply in.')
+  if (threadId !== undefined) {
+    const root = session.threadRoot(req.bookId, threadId)
+    if (!root) throw new Error('That question is gone, so there is no thread to reply in.')
+    // A thread digs into its own question's place, nothing else (the UI sends other
+    // places to the main conversation). Enforced here too, so storage can rely on it.
+    if (root.anchor) req = { ...req, anchor: JSON.parse(root.anchor) as AskRequest['anchor'] }
   }
   const alreadySent = session.pagesInWindow(req.bookId, threadId)
   const newPages = req.pages.filter((p) => p.text.trim() && !alreadySent.has(p.page))

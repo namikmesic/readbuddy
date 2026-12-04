@@ -11,6 +11,9 @@
 // in its own thread (like replying in a thread in a chat app). The panel then shows
 // just that question and its follow-ups; Back returns to the main conversation.
 // The backend keeps thread turns out of the main conversation Claude sees.
+// A thread only digs into its own question's place: choosing another passage (Ask,
+// A, a note's ✨) goes back to the main conversation with it, so a new topic can't
+// get buried in a thread you forgot you were in.
 //
 // Tool steps: when the reader asks, Claude can search, add, change or delete their
 // notes (tools in src/main/noteTools.ts). Every call shows up in the answer, where it
@@ -26,6 +29,13 @@ import type { HighlightLayer } from './highlights'
 import { renderMarkdown } from './markdown'
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
+
+/** Same passage (or same pages), ignoring how the anchor object was built. */
+const samePlace = (a: Anchor, b: Anchor | undefined): boolean =>
+  b !== undefined &&
+  a.kind === b.kind &&
+  [...a.pages].sort().join() === [...b.pages].sort().join() &&
+  (a.kind === 'view' || a.text === b.text)
 
 const pageLabel = (pages: number[]): string => {
   const sorted = [...new Set(pages)].sort((a, b) => a - b)
@@ -168,20 +178,33 @@ export class AiChat {
 
   // --- Context ----------------------------------------------------------------------
 
-  /** Use a passage for the next question, and put the cursor in the input. */
+  /** Use a passage for the next question, and put the cursor in the input.
+   *  In a thread, a different place starts in the main conversation (what you'd
+   *  typed stays in the input); the thread's own place stays a follow-up. */
   askAbout(anchor: Anchor): void {
+    const root = this.thread !== null ? this.rootOf(this.thread) : undefined
+    if (root && samePlace(anchor, root.anchor)) {
+      this.setOpen(true)
+      this.input.focus()
+      return
+    }
     this.pending = anchor
+    if (this.thread !== null) {
+      this.thread = null
+      this.render()
+      this.list.scrollTop = this.list.scrollHeight // where the new question will go
+    }
     this.setOpen(true)
     this.refreshContext()
     this.input.focus()
   }
 
-  /** What the next question will be about. In a thread, by default, the same
-   *  place as the question the thread follows up on. */
+  /** What the next question will be about. In a thread, always the place of the
+   *  question the thread follows up on. */
   private currentAnchor(): Anchor {
-    if (this.pending) return this.pending
     const root = this.thread !== null ? this.rootOf(this.thread) : undefined
     if (root?.anchor) return root.anchor
+    if (this.pending) return this.pending
     const pages = this.host.visiblePages()
     return { kind: 'view', pages: pages.length ? pages : [1] }
   }
@@ -194,9 +217,9 @@ export class AiChat {
     this.pill.classList.toggle('selection', anchor.kind === 'selection')
     const label = document.createElement('span')
     label.className = 'pill-label'
-    if (this.thread !== null && !this.pending) {
+    if (this.thread !== null) {
       // A follow-up: about the same place as the thread's question.
-      label.textContent = anchor.kind === 'selection' ? `¶ ${pageLabel(anchor.pages)}` : pageLabel(anchor.pages)
+      label.textContent = `Follow-up on ${anchor.kind === 'selection' ? '¶ ' : ''}${pageLabel(anchor.pages)}`
       const quote = document.createElement('span')
       quote.className = 'pill-quote'
       quote.textContent = anchor.kind === 'selection' ? (anchor.text ?? '') : 'Same pages as the question'
@@ -211,7 +234,7 @@ export class AiChat {
       quote.textContent = anchor.text ?? ''
       const clear = document.createElement('button')
       clear.className = 'tool pill-clear'
-      clear.title = this.thread !== null ? 'Use the thread’s place instead' : 'Use the visible pages instead'
+      clear.title = 'Use the visible pages instead'
       clear.setAttribute('aria-label', 'Remove selection')
       clear.append(icon('close'))
       clear.addEventListener('click', () => {
@@ -245,6 +268,9 @@ export class AiChat {
   // --- Asking -----------------------------------------------------------------------
 
   private async send(question: string, anchor = this.currentAnchor(), threadId = this.thread): Promise<void> {
+    // A thread's questions are always about its own question's place.
+    const root = threadId !== null ? this.rootOf(threadId) : undefined
+    if (root?.anchor) anchor = root.anchor
     if (!question.trim() || this.streaming || this.sending || !this.text) return
     // Claimed before the first await, so a second Enter can't send it twice.
     this.sending = true

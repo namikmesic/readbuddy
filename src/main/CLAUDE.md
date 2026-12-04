@@ -94,7 +94,10 @@ The reader's own notes and to-dos. Editable, unlike the conversation, so:
 
 Follow-ups on one main-conversation question, kept out of the main conversation.
 `turns.thread_id` = that question's id (NULL = main). Threads only hang off main
-questions, never off thread turns (`threadRoot` checks).
+questions, never off thread turns (`threadRoot` checks). A thread question is always
+about the root's place: `ask` replaces its anchor with the root's (the UI sends other
+places to the main conversation). Turns stored before this rule may have other anchors;
+nothing depends on them matching.
 
 - **What Claude gets** (`apiMessages(book, before, threadId)`): the live main conversation,
   then a `<side_thread>` header, then the thread's live turns. Using the *current* main
