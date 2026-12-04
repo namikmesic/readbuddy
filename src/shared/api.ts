@@ -88,6 +88,10 @@ export interface AskRequest {
   action?: string
   /** Ask in the side thread on this main question (its turn id); omit for the main conversation. */
   threadId?: number
+  /** In a thread: pages on screen that aren't the thread's place. The question stays
+   *  about the thread's place, but Claude is told where the reader is now (and gets
+   *  those pages' text), since they often read on while following up. */
+  viewing?: number[]
   /** Text of pages that may be relevant. The backend only sends Claude the ones
    *  it hasn't already sent earlier in the conversation. */
   pages: { page: number; text: string }[]

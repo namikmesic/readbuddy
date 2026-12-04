@@ -44,7 +44,10 @@ decides what Claude actually gets. No API key or Claude calls here.
 - `sending` is claimed before the first await (blocks double submits); `streaming` is
   set once the backend returns `AskStarted`. One question at a time.
 - Pages offered: for a selection, its page(s) + the page before; for a view, the visible
-  pages. The backend drops pages already in the live conversation.
+  pages. In a thread, also the visible pages beyond the thread's place (`pagesBeyond`,
+  sent as `viewing`; the pill shows "+ p. 197 on screen"): the question stays about the
+  thread's place, but the reader often reads on while following up. The backend drops
+  pages already in the live conversation.
 - Captures `bookId` at the start and bails out if the book changed meanwhile.
 - Errors show on the status line (`showStatus`) and restore the typed question.
 

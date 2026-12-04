@@ -30,7 +30,9 @@ Layering: `index.ts` → `ai.ts` → `noteTools.ts` → `session.ts` / `memory.t
    overlap), same pages, then neighbouring pages, at most 6, skipping any whose current
    version (`id@updated_at`) is in the live conversation. Recorded in `turns.reader_notes`.
 4. `composeQuestion`: memory block, `<reader_notes>`, new `<page>` texts, where the reader
-   is (passage or "I'm looking at…"), then the question. Stored as `turns.content`.
+   is (passage or "I'm looking at…"; in a thread, plus "I'm now looking at…" for
+   `req.viewing`, the pages on screen beyond the thread's place), then the question.
+   Stored as `turns.content`.
 5. Insert the user turn and an empty assistant turn, add it to `streamingIds`, start `stream()`, and
    return `AskStarted` right away. The answer streams back as `AiEvent`s.
 6. `stream()`: system prompt + book title, `session.apiMessages` (running summary first,

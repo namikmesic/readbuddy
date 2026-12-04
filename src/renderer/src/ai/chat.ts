@@ -224,6 +224,15 @@ export class AiChat {
       quote.className = 'pill-quote'
       quote.textContent = anchor.kind === 'selection' ? (anchor.text ?? '') : 'Same pages as the question'
       this.pill.append(label, quote)
+      // Read on since? Those pages go along with the follow-up; say so.
+      const beyond = this.pagesBeyond(anchor)
+      if (beyond.length) {
+        const also = document.createElement('span')
+        also.className = 'pill-also'
+        also.textContent = `+ ${pageLabel(beyond)} on screen`
+        also.title = 'Claude also gets the text of the pages you’re looking at'
+        this.pill.append(also)
+      }
       this.input.placeholder = 'Ask a follow-up…'
       return
     }
@@ -248,6 +257,11 @@ export class AiChat {
       this.pill.append(label)
     }
     this.input.placeholder = anchor.kind === 'selection' ? 'Ask about this passage…' : 'Ask about these pages…'
+  }
+
+  /** Pages on screen that aren't part of `anchor` (in a thread: where the reader read on to). */
+  private pagesBeyond(anchor: Anchor): number[] {
+    return this.host.visiblePages().filter((p) => !anchor.pages.includes(p))
   }
 
   /** Bring a question into view in the chat (e.g. after clicking its highlight),
@@ -300,8 +314,11 @@ export class AiChat {
     // Pages to offer: a selection's page and the one before it (for references
     // like "as above"); for a view, the pages on screen. The backend only sends
     // the ones Claude hasn't seen yet in this conversation.
+    // In a thread, the question stays about the thread's place, but the reader has
+    // often read on since: the pages on screen go along too.
     const first = Math.min(...anchor.pages)
-    const offer = anchor.kind === 'selection' ? [first - 1, ...anchor.pages] : anchor.pages
+    const viewing = threadId !== null ? this.pagesBeyond(anchor) : []
+    const offer = [...(anchor.kind === 'selection' ? [first - 1, ...anchor.pages] : anchor.pages), ...viewing]
     const pageNumbers = [...new Set(offer)].filter((p) => p >= 1).sort((a, b) => a - b)
     const [pages, chapter] = await Promise.all([
       Promise.all(pageNumbers.map(async (page) => ({ page, text: await text.pageText(page) }))),
@@ -317,7 +334,8 @@ export class AiChat {
       anchor,
       question,
       pages,
-      ...(threadId !== null ? { threadId } : {})
+      ...(threadId !== null ? { threadId } : {}),
+      ...(viewing.length ? { viewing } : {})
     })
     if (this.bookId !== bookId) return // saved in that book's conversation
     const now = Date.now()

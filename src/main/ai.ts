@@ -111,6 +111,9 @@ function composeQuestion(
   } else {
     parts.push(`I'm looking at ${pageRange(req.anchor.pages)}${chapter}.`)
   }
+  // A thread follow-up asked while reading further on.
+  const viewing = (req.threadId !== undefined ? (req.viewing ?? []) : []).filter((p) => Number.isInteger(p) && p >= 1).slice(0, 4)
+  if (viewing.length) parts.push(`I'm now looking at ${pageRange(viewing)}.`)
   parts.push(req.question)
   return parts.join('\n\n')
 }
