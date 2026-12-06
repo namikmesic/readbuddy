@@ -54,6 +54,8 @@ shared             src/shared/api.ts   types + IPC channel names used by both si
   conversation + a generated header + the thread (`turns.thread_id`); the main
   conversation never includes thread turns. A thread only digs into its root question's
   place: another passage starts in the main conversation. See `src/main/CLAUDE.md`.
+- **The renderer opens books only through the backend:** the Open dialog, or a path from the
+  backend's own recent list (`recent.open` refuses anything else).
 - **Positions on a page are fractions (0–1) of the page size** (`PageRect`), so they
   survive zoom and layout changes.
 - **Our overlays (ruler, highlights) live in the scroll container, never inside PDF.js

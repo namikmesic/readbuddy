@@ -12,7 +12,7 @@ import { IPC, type AskRequest, type NoteInput, type NotePatch, type OpenedBook, 
 import * as ai from './ai'
 import * as noteTools from './noteTools'
 import * as readerNotes from './readerNotes'
-import { applyTheme, getTheme, setTheme } from './settings'
+import { addRecent, applyTheme, getTheme, isRecent, listRecent, setTheme } from './settings'
 import * as session from './session'
 
 let mainWindow: BrowserWindow | null = null
@@ -84,6 +84,7 @@ async function openBook(path: string): Promise<void> {
     const book: OpenedBook = { name: basename(path), path, data: new Uint8Array(data) }
     if (!win.isDestroyed()) win.webContents.send(IPC.bookOpened, book)
     app.addRecentDocument(path)
+    addRecent(path) // for the start screen's Recent list
   } catch (err) {
     dialog.showErrorBox('Could not open file', `${path}\n\n${String(err)}`)
   }
@@ -181,6 +182,12 @@ function buildMenu(): void {
 }
 
 ipcMain.handle(IPC.showOpenDialog, () => showOpenDialog())
+
+// Recent books (start screen). Only paths already in the list can be opened this way.
+ipcMain.handle(IPC.recentList, () => listRecent())
+ipcMain.handle(IPC.recentOpen, (_e, path: string) => {
+  if (typeof path === 'string' && isRecent(path)) return openBook(path)
+})
 
 // Theme: one source of truth here; the menu and the toolbar button both change it.
 function changeTheme(theme: Theme): void {

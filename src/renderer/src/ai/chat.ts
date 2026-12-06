@@ -15,6 +15,18 @@
 // A, a note's ✨) goes back to the main conversation with it, so a new topic can't
 // get buried in a thread you forgot you were in.
 //
+// Before the first question: with no API key, the empty panel is the setup (paste the
+// key right there; a question typed meanwhile is kept and sent once it works). With a
+// key, it offers a few starter questions about what's on screen, so the first move is
+// one click. The key dialog stays for changing the key and for errors.
+//
+// After an answer about a passage, the next question stays on that passage ("Still on
+// ¶ p. 12") while it's on screen, so a quick follow-up doesn't need a thread. Scrolling
+// it out of view, choosing another passage or the × drops it.
+//
+// Screen readers: the list is role="log" with its own live updates off (it's redrawn
+// while streaming); a finished answer is read out once through #sr-status.
+//
 // Tool steps: when the reader asks, Claude can search, add, change or delete their
 // notes (tools in src/main/noteTools.ts). Every call shows up in the answer, where it
 // happened: searches, no-ops and errors as a quiet one-line row (click for details),
@@ -65,6 +77,10 @@ export class AiChat {
   private readonly pill = $<HTMLElement>('context-pill')
   private readonly dialog = $<HTMLDialogElement>('key-dialog')
   private readonly threadBar = $<HTMLElement>('thread-bar')
+  private readonly setup = $<HTMLElement>('ai-setup')
+  private readonly start = $<HTMLElement>('ai-start')
+  private readonly setupKey = $<HTMLInputElement>('setup-key')
+  private readonly setupStatus = $<HTMLElement>('setup-status')
 
   private bookId = ''
   private title = ''
@@ -75,6 +91,10 @@ export class AiChat {
   private thread: number | null = null
   /** A passage chosen for the next question (selection, popover or A). */
   private pending: Anchor | null = null
+  /** `pending` is the passage just asked about, kept for a follow-up: dropped once it's off screen. */
+  private pendingKept = false
+  /** Is an API key set? null until the backend has answered. Decides setup vs starters. */
+  private hasKey: boolean | null = null
   /** The answer being streamed, if any (one at a time). */
   private streaming: { requestId: string; turn: Turn } | null = null
   /** A question is being prepared (page text, storing it): blocks a second send. */
@@ -95,12 +115,22 @@ export class AiChat {
     window.readbuddy.ai.onEvent((e) => this.onEvent(e))
     // Switching to this tab: the context line may be stale (the view moved meanwhile).
     side.onChange((open, tab) => {
-      if (open && tab === 'chat') this.refreshContext()
+      if (open && tab === 'chat') {
+        this.refreshContext()
+        void this.refreshKey()
+      }
     })
     this.setUpComposer()
     this.setUpKeyDialog()
-    $('ai-key-link').addEventListener('click', () => this.openKeyDialog())
+    this.setUpEmpty()
     $('thread-back').addEventListener('click', () => this.closeThread())
+    void this.refreshKey()
+  }
+
+  /** Ask the backend whether a key is set (it never sends the key itself). */
+  private async refreshKey(): Promise<void> {
+    this.hasKey = await window.readbuddy.ai.hasKey()
+    this.renderEmpty()
   }
 
   // --- Book & visibility ------------------------------------------------------------
@@ -110,6 +140,7 @@ export class AiChat {
     this.title = title
     this.text = text
     this.pending = null
+    this.pendingKept = false
     this.active = null
     this.thread = null
     // An answer still streaming for the previous book keeps going in the
@@ -189,6 +220,7 @@ export class AiChat {
       return
     }
     this.pending = anchor
+    this.pendingKept = false
     if (this.thread !== null) {
       this.thread = null
       this.render()
@@ -204,8 +236,13 @@ export class AiChat {
   private currentAnchor(): Anchor {
     const root = this.thread !== null ? this.rootOf(this.thread) : undefined
     if (root?.anchor) return root.anchor
-    if (this.pending) return this.pending
     const pages = this.host.visiblePages()
+    // The passage from the last answer only stays while it's still on screen.
+    if (this.pending && this.pendingKept && pages.length && !this.pending.pages.some((p) => pages.includes(p))) {
+      this.pending = null
+      this.pendingKept = false
+    }
+    if (this.pending) return this.pending
     return { kind: 'view', pages: pages.length ? pages : [1] }
   }
 
@@ -237,7 +274,7 @@ export class AiChat {
       return
     }
     if (anchor.kind === 'selection') {
-      label.textContent = `¶ ${pageLabel(anchor.pages)}`
+      label.textContent = `${this.pendingKept ? 'Still on ' : ''}¶ ${pageLabel(anchor.pages)}`
       const quote = document.createElement('span')
       quote.className = 'pill-quote'
       quote.textContent = anchor.text ?? ''
@@ -248,6 +285,7 @@ export class AiChat {
       clear.append(icon('close'))
       clear.addEventListener('click', () => {
         this.pending = null
+        this.pendingKept = false
         this.refreshContext()
         this.input.focus()
       })
@@ -307,7 +345,16 @@ export class AiChat {
     if (!(await window.readbuddy.ai.hasKey())) {
       if (!this.input.value) this.input.value = question
       this.afterKey = () => void this.send(question, anchor, threadId)
-      this.openKeyDialog()
+      this.hasKey = false
+      this.render()
+      if (!this.setup.hidden) {
+        // The setup is on screen: no pop-up, point at the key field instead.
+        this.setupStatus.className = 'setup-status'
+        this.setupStatus.textContent = 'Paste your key first. Your question is kept and goes out once you’re connected.'
+        this.setupKey.focus()
+      } else {
+        this.openKeyDialog()
+      }
       return
     }
 
@@ -354,7 +401,10 @@ export class AiChat {
     const answer: Turn = { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now, inWindow: true, ...inThread }
     this.turns.push(answer)
     this.streaming = { requestId, turn: answer }
-    this.pending = null
+    // A passage stays for the next main-conversation question, while it's on screen.
+    this.pending = anchor.kind === 'selection' && threadId === null ? anchor : null
+    this.pendingKept = this.pending !== null
+    this.announce('Asking Claude…')
     this.active = anchor.kind === 'selection' ? started.userTurnId : this.active
     this.render()
     this.refreshContext()
@@ -435,6 +485,26 @@ export class AiChat {
       }
     }
     this.render()
+    this.announceAnswer(turn)
+  }
+
+  // --- Screen readers ---------------------------------------------------------------
+
+  /** Say something once through the polite live region. Cleared first, so the same
+   *  words twice in a row are still read. */
+  private announce(message: string): void {
+    const status = $('sr-status')
+    status.textContent = ''
+    setTimeout(() => (status.textContent = message), 50)
+  }
+
+  /** A finished answer, read out as plain text (from the rendered Markdown). */
+  private announceAnswer(turn: Turn): void {
+    const el = this.list.querySelector<HTMLElement>(`[data-turn="${turn.id}"]`)
+    const text = (el?.textContent ?? turn.text).replace(/\s+/g, ' ').trim()
+    if (turn.error && !turn.text.trim()) return this.announce(`No answer: ${turn.error}`)
+    const MAX = 1200 // long answers: the start, then they can read the rest in the log
+    this.announce(`Claude: ${text.length > MAX ? `${text.slice(0, MAX)}… (continues in the conversation)` : text}`)
   }
 
   private stop(): void {
@@ -463,6 +533,7 @@ export class AiChat {
     const showList = conversation.length > 0 || root !== undefined
     this.empty.hidden = showList
     this.list.hidden = !showList
+    this.renderEmpty()
     this.threadBar.hidden = !root
     const items: HTMLElement[] = []
 
@@ -810,6 +881,59 @@ export class AiChat {
     })
   }
 
+  // --- Empty panel: setup or starters -------------------------------------------------
+
+  /** Which empty state shows: setup without a key, starters with one, nothing until we know. */
+  private renderEmpty(): void {
+    this.setup.hidden = this.hasKey !== false
+    this.start.hidden = this.hasKey !== true
+  }
+
+  private setUpEmpty(): void {
+    // Starters: one click sends the question about what's on screen (or the chosen passage).
+    for (const b of this.start.querySelectorAll<HTMLButtonElement>('[data-starter]')) {
+      b.addEventListener('click', () => void this.send(b.textContent ?? ''))
+    }
+    const connect = $<HTMLButtonElement>('setup-connect')
+    const status = this.setupStatus
+    const run = async (): Promise<void> => {
+      const key = this.setupKey.value.trim()
+      if (!key) {
+        status.className = 'setup-status error'
+        status.textContent = 'Paste the key first.'
+        this.setupKey.focus()
+        return
+      }
+      connect.disabled = true
+      status.className = 'setup-status'
+      status.textContent = 'Checking the key with Anthropic…'
+      const result = await window.readbuddy.ai.setKey(key)
+      connect.disabled = false
+      if (!result.ok) {
+        status.className = 'setup-status error'
+        status.textContent = result.error
+        return
+      }
+      this.setupKey.value = ''
+      status.className = 'setup-status ok'
+      status.textContent = 'Works. Saved.'
+      this.hasKey = true
+      this.renderEmpty()
+      this.announce('Connected. You can ask now.')
+      const next = this.afterKey
+      this.afterKey = null
+      if (next) next()
+      else this.input.focus()
+    }
+    connect.addEventListener('click', () => void run())
+    this.setupKey.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        void run()
+      }
+    })
+  }
+
   // --- Composer ---------------------------------------------------------------------
 
   private setUpComposer(): void {
@@ -861,6 +985,8 @@ export class AiChat {
         return
       }
       input.value = ''
+      this.hasKey = true
+      this.renderEmpty()
       const next = this.afterKey
       this.afterKey = null
       this.dialog.close()
@@ -881,6 +1007,7 @@ export class AiChat {
       status.classList.remove('error')
       status.textContent = 'Key removed.'
       $('key-remove').hidden = true
+      void this.refreshKey() // ANTHROPIC_API_KEY may still count as a key
     })
     this.dialog.addEventListener('cancel', () => (this.afterKey = null)) // Esc
   }

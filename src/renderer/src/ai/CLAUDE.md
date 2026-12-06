@@ -18,6 +18,9 @@ decides what Claude actually gets. No API key or Claude calls here.
 - `ReadingRuler.currentAnchor()`: same shape, from the unit under the ruler (A key).
 - With nothing chosen, `AiChat.currentAnchor()` is `kind: 'view'` with `host.visiblePages()` (max 3).
 - The pill above the input always shows the anchor the next question will use.
+- After a main-conversation question about a passage, that passage stays `pending` with
+  `pendingKept` (pill: "Still on ¶ p. 12"), so a quick follow-up keeps it. `currentAnchor()`
+  drops it once none of its pages is on screen; `askAbout` and the × also clear it.
 
 ## Side threads
 
@@ -63,11 +66,20 @@ memory `done`, only the `inWindow` flags are refreshed in place. Don't replace
 - `render()` redraws the list; answers' Markdown is cached per turn (`rendered`) and
   cloned, so redraws don't re-parse. While streaming, `queueStreamRender` redraws only
   the streaming answer, once per frame.
-- Compacted turns (`inWindow: false`) stay visible, faded, above a divider.
+- Compacted turns (`inWindow: false`) stay visible above a divider (not faded: that broke contrast).
 - User turns show chips: memory (notes recalled) and anchor (jumps to the place), then the
   selected passage as a quote (3 lines, click to expand), then the question.
-  There are no canned questions: the selection popover only has **Ask**, which focuses the input.
-  (`turns.action` remains in the DB for questions from older versions.)
+  The selection popover only has **Ask**, which focuses the input. The only canned
+  questions are the starters in the empty panel (`#ai-start`), sent as typed text with
+  the current anchor. (`turns.action` remains in the DB for questions from older versions.)
+- **Empty panel:** `hasKey` (from `ai.hasKey()`, refreshed when the tab opens and after the key
+  changes) picks `#ai-setup` (no key: paste the key inline, `setUpEmpty`) or `#ai-start`
+  (starters). Asking without a key while the setup shows doesn't open the dialog: the question
+  stays in the input, `afterKey` sends it once Connect works. The dialog is the fallback
+  (existing conversation, `needsKey` errors, Settings).
+- **Screen readers:** `#chat-messages` is `role="log"` with `aria-live="off"` (it's redrawn per
+  frame while streaming). `announce()` writes to `#sr-status`; `announceAnswer` reads the
+  finished answer once (first 1200 characters).
 - Highlights: one per distinct passage (deduplicated by rects), set with `setMarks('chat', …)`;
   clicking one calls `showTurn`.
 - Questions that carried the reader's own notes show a `notes-chip` ("your notes · 2",

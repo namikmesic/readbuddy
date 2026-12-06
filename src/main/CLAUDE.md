@@ -8,7 +8,7 @@ the SQLite database. The UI reaches it only through IPC (handlers in `index.ts`)
 | File | Responsibility | Key exports |
 |---|---|---|
 | `index.ts` | window lifecycle, menus, IPC handlers, opening books | (none: entry point) |
-| `settings.ts` | app-wide settings JSON (theme), applied before the window exists | `getTheme`, `setTheme`, `applyTheme` |
+| `settings.ts` | app-wide settings JSON (theme, recent books), theme applied before the window exists | `getTheme`, `setTheme`, `applyTheme`, `addRecent`, `isRecent`, `listRecent` |
 | `ai.ts` | API key (safeStorage), asking Claude (streaming), compaction trigger, error messages | `ask`, `cancel`, `compact`, `hasKey`, `setKey`, `clearKey` |
 | `session.ts` | the conversation: storing turns, replaying them as API messages (main or a side thread) | `insertTurn`, `finishAnswer`, `loadTurns`, `apiMessages`, `pagesInWindow`, `threadRoot`, `pageRange`, `deleteTurns`, `streamingIds`, `saveToolRound`, `noteChanges`, `setNoteChanges` |
 | `memory.ts` | compaction into per-anchor notes, the recall hook | `recallFor`, `memoryBlock`, `selectForAuto/Manual`, `compactExchanges`, `sessionSummary`, `anchorKey` |
@@ -154,6 +154,8 @@ Books are identified by the PDF's fingerprint (`bookId`), not by path.
 - `mainWindow` is nulled on `closed` (macOS keeps the app alive with no window).
 - Books (command line, macOS Open With, which can arrive before `ready`) are queued in
   `pendingBooks` and sent once the page reports `rendererReady`. `windowReady` resets on reload.
+- Recent books (start screen): `openBook` adds the path (`addRecent`, max 6). `IPC.recentOpen` only
+  opens a path that's already on that list (`isRecent`), so the page can't open arbitrary files.
 - Menu items that the UI handles go out as `IPC.command` strings (`'ai-settings'`, `'ai-compact'`, `'notes-export'`).
 
 ## Gotchas

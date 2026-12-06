@@ -19,6 +19,11 @@ const api: ReadBuddyApi = {
     ipcRenderer.on(IPC.command, (_event, command: string) => callback(command))
   },
 
+  recent: {
+    list: () => ipcRenderer.invoke(IPC.recentList),
+    open: (path) => ipcRenderer.invoke(IPC.recentOpen, path)
+  },
+
   ai: {
     hasKey: () => ipcRenderer.invoke(IPC.aiHasKey),
     setKey: (key) => ipcRenderer.invoke(IPC.aiSetKey, key),

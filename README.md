@@ -45,10 +45,10 @@ npm start -- ~/books/some.pdf  # build, then open a file straight away
 
 `npm install` also downloads the Electron binary (~100 MB), so the first install takes a minute.
 
-- **Open:** button, ⌘O / Ctrl+O, or "Open With" on macOS
+- **Open:** button, ⌘O / Ctrl+O, or "Open With" on macOS. The start screen also lists your recent books (one click to reopen) and what the app can do (Ask, Ruler, Notes, with their keys)
 - **Zoom:** ⌘+ / ⌘− (Ctrl on Windows/Linux), ⌘0 for fit width
 - **Select & copy text:** just drag; ⌘C copies
-- **Toolbar:** open │ page │ zoom │ page layout (book icon: single page, two pages, or book-style spreads), reading ruler, Notes (page icon), Ask AI (sparkle icon) │ **Settings** (sliders icon, far right, always there even with no book open): system / light / dark appearance (also under View → Appearance) and the Anthropic API key
+- **Toolbar:** open │ page │ zoom │ page layout (book icon: single page, two pages, or book-style spreads), reading ruler, Notes (notepad icon), **Ask** (the labelled blue button) │ **Settings** (sliders icon, far right, always there even with no book open): system / light / dark appearance (also under View → Appearance), the Anthropic API key, and single-key shortcuts on/off
 
 ## Reading ruler
 
@@ -57,16 +57,17 @@ A sheet of frosted glass over everything below what you're reading, except it kn
 | Key | Does |
 |---|---|
 | `R` | Ruler on / off |
-| `A` / `N` | Ask about / write a note on your selection, or the text above the paper |
-| `↓` `↑` or `J` `K` | Move the paper down / up (crosses pages) |
+| `A` / `N` | Ask about / write a note on your selection, or the text above the ruler |
+| `↓` `↑` or `J` `K` | Move the ruler down / up (crosses pages) |
 | `1` `2` `3` | Move by line / sentence / paragraph |
 | `Shift`+`↓` `↑` or `]` `[` | Jump a whole paragraph |
-| `Option`+click (`Alt`+click) | Move the paper to that spot (a plain click never moves it, so selecting text is undisturbed) |
+| `Option`+click (`Alt`+click) | Move the ruler to that spot (a plain click never moves it, so selecting text is undisturbed) |
 
-- The paper is pure frosted glass: no tint, just **Blur** (adjustable), so the page keeps its own colors.
-- **Scrolling:** "Paper stays put" keeps the paper edge at one height on screen while the book slides up underneath (both run on one animation clock, so the edge doesn't wobble); "Paper moves" moves the paper down the screen instead. A long paragraph that doesn't fit above the edge keeps its first line in view.
-- The paper always spans whole lines: it starts under the last line of the current sentence, even if the next sentence starts on that line. A sentence that wouldn't move the paper (it ends on the same line) is skipped.
-- If the paper is off-screen, a **Back to reading position** button appears.
+- The ruler is pure frosted glass: no tint, just **Blur** (adjustable), so the page keeps its own colors.
+- **Scrolling:** "Ruler stays put" keeps the ruler's edge at one height on screen while the book slides up underneath (both run on one animation clock, so the edge doesn't wobble); "Ruler moves" moves the ruler down the screen instead. A long paragraph that doesn't fit above the edge keeps its first line in view.
+- The ruler always covers whole lines: it starts under the last line of the current sentence, even if the next sentence starts on that line. A sentence that wouldn't move the ruler (it ends on the same line) is skipped.
+- If the ruler is off-screen, a **Back to the ruler** button appears.
+- **Single-key shortcuts** (R, A, N, J/K, 1–3, [ ]) can be turned off under Settings, e.g. if you use voice control. Arrow keys and ⌘ shortcuts keep working.
 - Settings, plus page, zoom, layout and reading position per book, are remembered.
 
 Sentences come from `Intl.Segmenter` (the browser's built-in sentence splitter), with fixes for abbreviations like "e.g." and tiny fragments; code listings go line by line.
@@ -75,7 +76,7 @@ How it finds lines: PDFs don't contain lines, only text fragments at coordinates
 
 ## Notes and to-dos
 
-Your own notes, anchored to the book like questions. Select text and click **Note**, or press **N** to note your selection, the text above the ruler's paper, or else the current page. They live in the **Notes** tab of the side panel (page icon in the toolbar), in reading order under their chapter, and passages you wrote about are highlighted in green (questions are yellow). Click a note's **¶ p. 12** chip to jump to it, or a green highlight to find its note.
+Your own notes, anchored to the book like questions. Select text and click **Note**, or press **N** to note your selection, the text above the ruler, or else the current page. They live in the **Notes** tab of the side panel (notepad icon in the toolbar), in reading order under their chapter, and passages you wrote about are highlighted in green with an underline (questions are yellow, no underline, so the two differ by shape too, not just colour). Click a note's **¶ p. 12** chip to jump to it, or a green highlight to find its note.
 
 - **To-dos:** tick **To-do** while writing a note to give it a checkbox. The **To-dos** filter lists them (open ones first), and the tab shows how many are open.
 - **Claude reads them:** when you ask near a note (same passage, same page, or the page next to it), the note goes along with your question, so Claude knows what you found important or wanted to come back to. Your question then shows a **your notes · 2** chip. A note is sent again only if you edited it or it has left the live conversation. Each note has a ✨ button to ask Claude about its place.
@@ -89,14 +90,16 @@ Notes are stored in the same SQLite file as the conversation (`reader_notes` tab
 
 One continuous conversation per book, docked on the right (sparkle icon, ⌘J / Ctrl+J), like a code editor's chat panel. Every question carries an **anchor**, i.e. where it was asked:
 
-- **a selection:** select text and click **Ask** (then type your question); or press **A** to ask about your selection or the text just above the ruler's paper;
+- **a selection:** select text (with the mouse or the keyboard) and click **Ask** in the small bar above it (then type your question); or press **A** to ask about your selection or the text just above the ruler;
 - **the view:** with nothing selected, the pages on screen.
 
-The line above the input always shows which one the next question will include. Your messages show it as a chip (**¶ p. 65** for a passage, **pp. 64–65** for what was on screen) that jumps back to the place; passages you asked about are highlighted, and clicking a highlight finds the question in the chat. Drag the panel's left edge to resize it (double-click to reset).
+The line above the input always shows which one the next question will include. After an answer about a passage, the next question stays on it (**Still on ¶ p. 12**) while it's on screen, so a quick follow-up just works; scroll away, pick another passage or click × to drop it.
+
+**Getting started:** with nothing asked yet, the panel offers three starters (**Explain this simply**, **What's the key idea here?**, **Quiz me on this**) that ask about what's on screen in one click. Answers are read out by screen readers when they finish. Your messages show it as a chip (**¶ p. 65** for a passage, **pp. 64–65** for what was on screen) that jumps back to the place; passages you asked about are highlighted, and clicking a highlight finds the question in the chat. Drag the panel's left edge to resize it (double-click to reset).
 
 **Side threads:** under each answer there's **Reply in thread**. It opens a thread for follow-ups on that one answer, so digging deeper doesn't scatter the main conversation (once it has replies, the link shows **3 follow-ups**). Follow-ups are always about the same place as the original question (the input says **Follow-up on ¶ p. 12**). If you've read on since, the pages on your screen go along too (**+ p. 13 on screen**), so you can ask about what's in front of you without leaving the thread. Choosing another passage while in a thread (**Ask**, **A**, or ✨ on a note) takes you back to the main conversation with it, keeping what you typed, so a new topic never gets buried in a thread you forgot you were in. **←** or **Esc** goes back. Claude sees the main conversation plus the thread, so it knows the context; the main conversation never sees the thread. When older messages are compacted, a thread goes into memory together with its question, so its insights come back as notes when you return to that passage.
 
-**Setup:** the first time you ask (or via the Settings button → API key, or ReadBuddy → AI Settings…), ReadBuddy asks for an Anthropic API key (create one at console.anthropic.com; billing must be set up, a Claude.ai subscription doesn't include API access). It's checked with Anthropic, then stored encrypted with the system keychain (Electron `safeStorage`). Alternatively, set `ANTHROPIC_API_KEY` before starting the app.
+**Setup:** with no key yet, the Ask panel *is* the setup: create a key at console.anthropic.com (billing must be set up, a Claude.ai subscription doesn't include API access), paste it, **Connect**. A question typed before that is kept and sent once the key works. You pay Anthropic per question; follow-ups cost less because pages Claude already has aren't sent again. You can also change the key under Settings → API key or ReadBuddy → AI Settings…. It's checked with Anthropic, then stored encrypted with the system keychain (Electron `safeStorage`). Alternatively, set `ANTHROPIC_API_KEY` before starting the app.
 
 **How it works:** the UI never sees the key; the backend (`src/main/ai.ts`) calls Claude Opus 5.5 with streaming. Each question is sent with the text of the relevant pages, but **a page's text is only sent the first time** it's needed in the conversation; later questions refer back to it. Each user turn is stored exactly as sent and replayed byte for byte, so every request starts with the previous one unchanged and **prompt caching** rereads the conversation at about a tenth of the price.
 

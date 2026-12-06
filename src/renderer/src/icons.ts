@@ -18,6 +18,11 @@ const PATHS: Record<string, string> = {
   // Notes: a page with lines. Edit: a pencil.
   note: 'M6.5 3.5h8l3.5 3.5v13.5H6.5zM14.5 3.5V7H18M9.5 11h5M9.5 14h5M9.5 17h3',
   edit: 'M4.5 19.5h4l10-10-4-4-10 10zM13 7l4 4',
+  // Notes tab (toolbar, start screen): a notepad with a pencil, so it doesn't read as "page".
+  notes: 'M13.5 20H5.5V4.5h11v6M8.5 8.5h5M8.5 11.5h4M8.5 14.5h2M13.5 20v-2.5l5.5-5.5 2.5 2.5-5.5 5.5z',
+  // Key setup: the key is locked away; you pay per question.
+  lock: 'M6 11h12v9.5H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
+  coin: 'M12 3.5a8.5 8.5 0 1 1 0 17a8.5 8.5 0 1 1 0-17zM14.5 9.5c-.4-.9-1.3-1.5-2.5-1.5-1.4 0-2.5.8-2.5 1.9s1 1.6 2.5 1.9 2.5.8 2.5 2-1.1 2-2.5 2c-1.2 0-2.2-.6-2.6-1.6M12 6.5V8M12 16v1.5',
   // Side thread: a speech bubble.
   reply: 'M4.5 5.5h15v10h-9l-4.5 3.5v-3.5H4.5z',
   back: 'M19 12H5M11 18l-6-6 6-6',

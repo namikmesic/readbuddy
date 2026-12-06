@@ -10,7 +10,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs'
 import 'pdfjs-dist/web/pdf_viewer.css'
 import './styles.css'
-import type { OpenedBook, Theme } from '../../shared/api'
+import type { OpenedBook, RecentBook, Theme } from '../../shared/api'
 import type { Anchor } from '../../shared/api'
 import { BookText } from './ai/bookText'
 import { anchorFromSelection, HighlightLayer } from './ai/highlights'
@@ -19,7 +19,7 @@ import { AiChat } from './ai/chat'
 import { NotesPanel } from './notes/notes'
 import { SidePanel } from './panel'
 import { DEFAULT_RULER, ReadingRuler, type RulerSettings } from './ruler/ruler'
-import { loadBookState, loadRulerSettings, saveBookState, saveRulerSettings } from './storage'
+import { loadBookState, loadRulerSettings, loadSingleKeys, saveBookState, saveRulerSettings, saveSingleKeys } from './storage'
 import { presetScale, typicalPageSize, type PageSize } from './zoom'
 
 // Theme first, before anything paints (the backend passes the saved one in the URL).
@@ -169,7 +169,7 @@ ruler.onMove = rememberPosition
 const backButton = $<HTMLButtonElement>('back-to-ruler')
 ruler.onVisibility = (where) => {
   backButton.hidden = where === 'visible' || where === 'none'
-  backButton.textContent = where === 'above' ? '↑ Back to reading position' : '↓ Back to reading position'
+  backButton.textContent = where === 'above' ? '↑ Back to the ruler' : '↓ Back to the ruler'
 }
 backButton.addEventListener('click', () => ruler.returnToPosition())
 
@@ -230,6 +230,34 @@ eventBus.on('pagerendered', ({ pageNumber, isDetailView }: { pageNumber: number;
 // --- Toolbar -> viewer ---------------------------------------------------------
 $('open').addEventListener('click', () => window.readbuddy.showOpenDialog())
 $('open-empty').addEventListener('click', () => window.readbuddy.showOpenDialog())
+
+// --- Start screen: recent books ------------------------------------------------------
+// Only shown before a book is open. The backend keeps the list (paths) and only opens
+// paths that are on it.
+async function showRecent(): Promise<void> {
+  const books: RecentBook[] = await window.readbuddy.recent.list()
+  const list = $('recent-list')
+  list.replaceChildren(
+    ...books.map((book) => {
+      const li = document.createElement('li')
+      const button = document.createElement('button')
+      button.className = 'recent-book'
+      button.title = book.path
+      const name = document.createElement('span')
+      name.className = 'recent-name'
+      name.textContent = book.name
+      const folder = document.createElement('span')
+      folder.className = 'recent-folder'
+      folder.textContent = book.folder
+      button.append(name, folder)
+      button.addEventListener('click', () => void window.readbuddy.recent.open(book.path))
+      li.append(button)
+      return li
+    })
+  )
+  $('recent').hidden = books.length === 0
+}
+void showRecent()
 
 pageInput.addEventListener('change', () => {
   const n = Number(pageInput.value)
@@ -343,6 +371,13 @@ async function showKeyState(): Promise<void> {
 $('settings-menu').addEventListener('click', () => {
   if (!settingsPanel.hidden) void showKeyState()
 })
+let singleKeys = loadSingleKeys()
+const singleKeysBox = $<HTMLInputElement>('single-keys')
+singleKeysBox.checked = singleKeys
+singleKeysBox.addEventListener('change', () => {
+  singleKeys = singleKeysBox.checked
+  saveSingleKeys(singleKeys)
+})
 $('key-open').addEventListener('click', () => {
   closePopovers()
   aiChat.openKeyDialog()
@@ -437,24 +472,35 @@ window.readbuddy.onCommand((command) => {
   if (command === 'notes-export') void notes.exportNow()
 })
 
-// A small "Ask / Note" bar appears next to a text selection.
+// A small "Ask / Note" bar appears next to a text selection, made with the mouse or
+// the keyboard. It sits above the selection, over text already read, so it never
+// covers the line you're about to read; below it only when there's no room above.
 const popover = $<HTMLDivElement>('ask-popover')
 function hidePopover(): void {
   popover.hidden = true
 }
-container.addEventListener('mouseup', () => {
-  // Let the browser finish updating the selection first.
-  setTimeout(() => {
-    const selection = window.getSelection()
-    if (!selection || !anchorFromSelection(selection)) return hidePopover()
-    const rects = selection.getRangeAt(0).getClientRects()
-    const last = rects[rects.length - 1]
-    if (!last) return hidePopover()
-    popover.hidden = false
-    const width = popover.offsetWidth
-    popover.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, last.right - width / 2))}px`
-    popover.style.top = `${Math.min(window.innerHeight - popover.offsetHeight - 8, last.bottom + 8)}px`
-  })
+function showPopoverForSelection(): void {
+  const selection = window.getSelection()
+  if (!selection || !anchorFromSelection(selection)) return hidePopover()
+  const rects = [...selection.getRangeAt(0).getClientRects()].filter((r) => r.width > 1 && r.height > 1)
+  const first = rects[0]
+  const last = rects[rects.length - 1]
+  if (!first || !last) return hidePopover()
+  popover.hidden = false
+  const width = popover.offsetWidth
+  const height = popover.offsetHeight
+  const top = container.getBoundingClientRect().top
+  const above = first.top - height - 8
+  popover.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, first.left + (first.right - first.left) / 2 - width / 2))}px`
+  popover.style.top = above >= top + 8 ? `${above}px` : `${Math.min(window.innerHeight - height - 8, last.bottom + 8)}px`
+}
+// While the mouse button is down the selection is still growing: wait for mouseup.
+let pointerSelecting = false
+container.addEventListener('pointerdown', () => (pointerSelecting = true))
+document.addEventListener('pointerup', () => {
+  if (!pointerSelecting) return
+  pointerSelecting = false
+  setTimeout(showPopoverForSelection) // let the browser finish updating the selection
 })
 // Keep the selection alive while clicking the popover's buttons.
 popover.addEventListener('mousedown', (e) => e.preventDefault())
@@ -469,8 +515,12 @@ popover.addEventListener('click', (e) => {
   hidePopover()
 })
 container.addEventListener('scroll', hidePopover)
+// Keyboard selection (Shift+arrows, caret browsing): show the bar once it settles.
+let selectionTimer: ReturnType<typeof setTimeout> | undefined
 document.addEventListener('selectionchange', () => {
-  if (window.getSelection()?.isCollapsed) hidePopover()
+  clearTimeout(selectionTimer)
+  if (window.getSelection()?.isCollapsed) return hidePopover()
+  if (!pointerSelecting) selectionTimer = setTimeout(showPopoverForSelection, 250)
 })
 
 /** Ask about the selected text, or else the text above the ruler's paper. */
@@ -528,6 +578,9 @@ document.addEventListener('keydown', (e) => {
     aiChat.closeThread()
     return
   }
+  // Letters, digits and brackets only when single-key shortcuts are on (Settings).
+  // Arrow keys still move the ruler: they aren't character keys.
+  if (!singleKeys && e.key.length === 1) return
   if (e.key === 'a' || e.key === 'A') {
     askAboutCurrent()
     e.preventDefault()

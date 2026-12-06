@@ -50,8 +50,9 @@
           <button id="ruler-toggle" class="tool" data-icon="ruler" aria-pressed="false" title="Reading ruler (R)" aria-label="Reading ruler"></button>
           <button id="ruler-menu" class="tool chevron" data-icon="chevron" aria-expanded="false" aria-controls="ruler-panel" title="Ruler settings" aria-label="Ruler settings"></button>
         </div>
-        <button id="notes-toggle" class="tool" data-icon="note" aria-pressed="false" title="Notes (N to add one)" aria-label="Notes"></button>
-        <button id="ai-toggle" class="tool" data-icon="sparkles" aria-pressed="false" title="Ask AI (⌘J)" aria-label="Ask AI"></button>
+        <button id="notes-toggle" class="tool" data-icon="notes" aria-pressed="false" title="Notes (N adds one)" aria-label="Notes"></button>
+        <!-- The app's main action, so it's the one labelled button in the toolbar. -->
+        <button id="ai-toggle" class="ask-button" data-icon="sparkles" aria-pressed="false" title="Ask AI about what you're reading (⌘J)">Ask</button>
       </div>
 
       <!-- Always visible, even before a book is open: appearance and the API key. -->
@@ -87,11 +88,20 @@
           <button id="key-open">Set key…</button>
         </div>
       </div>
+      <div class="panel-row">
+        <label class="check-row" for="single-keys">
+          <span>
+            Single-key shortcuts
+            <span class="hint">R, A, N, J / K, 1–3, [ ]. Turn off if you use voice control or they get in the way. Arrow keys and ⌘ shortcuts keep working.</span>
+          </span>
+          <input id="single-keys" type="checkbox" />
+        </label>
+      </div>
     </section>
 
     <section id="ruler-panel" class="panel" hidden aria-label="Reading ruler settings">
       <div class="panel-row">
-        <span class="label">Move the paper by</span>
+        <span class="label">Move the ruler by</span>
         <div class="segmented" id="ruler-step">
           <button data-value="line" title="One line at a time (key 1)">Line</button>
           <button data-value="sentence" title="One sentence at a time (key 2)">Sentence</button>
@@ -100,20 +110,20 @@
       </div>
 
       <div class="panel-row">
-        <label class="label" for="ruler-blur">Blur under the paper</label>
+        <label class="label" for="ruler-blur">Blur below the ruler</label>
         <input id="ruler-blur" type="range" min="1" max="20" step="1" />
       </div>
 
       <div class="panel-row">
         <span class="label">Scrolling</span>
         <div class="segmented" id="ruler-follow">
-          <button data-value="fixed" title="The paper edge stays put; the book slides up underneath">Paper stays put</button>
-          <button data-value="edges" title="The paper moves down; the book scrolls near the bottom">Paper moves</button>
+          <button data-value="fixed" title="The ruler stays put; the book slides up underneath">Ruler stays put</button>
+          <button data-value="edges" title="The ruler moves down; the book scrolls near the bottom">Ruler moves</button>
         </div>
       </div>
 
       <div class="panel-row" id="ruler-anchor-row">
-        <label class="label" for="ruler-anchor">Paper edge position on screen</label>
+        <label class="label" for="ruler-anchor">Ruler position on screen</label>
         <input id="ruler-anchor" type="range" min="30" max="85" step="5" />
         <div class="range-ends"><span>Higher</span><span>Lower</span></div>
       </div>
@@ -122,11 +132,12 @@
 
       <dl class="shortcuts">
         <dt><kbd>R</kbd></dt><dd>Ruler on / off</dd>
-        <dt><kbd>↓</kbd> <kbd>↑</kbd> or <kbd>J</kbd> <kbd>K</kbd></dt><dd>Move the paper down / up</dd>
+        <dt><kbd>↓</kbd> <kbd>↑</kbd> or <kbd>J</kbd> <kbd>K</kbd></dt><dd>Move the ruler down / up</dd>
         <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Line / sentence / paragraph</dd>
         <dt><kbd>Shift</kbd>+<kbd>↓</kbd> <kbd>↑</kbd> or <kbd>]</kbd> <kbd>[</kbd></dt><dd>Jump a whole paragraph</dd>
-        <dt><kbd>⌥ Option</kbd>+click</dt><dd>Move the paper there</dd>
-        <dt><kbd>A</kbd></dt><dd>Ask AI about the selection, or the text above the paper</dd>
+        <dt><kbd>⌥ Option</kbd>+click</dt><dd>Move the ruler there</dd>
+        <dt><kbd>A</kbd></dt><dd>Ask AI about the selection, or the text above the ruler</dd>
+        <dt><kbd>N</kbd></dt><dd>Note the selection, or the text above the ruler</dd>
       </dl>
     </section>
 
@@ -136,12 +147,28 @@
       <div id="viewer" class="pdfViewer"></div>
     </div>
 
+    <!-- Start screen: open a book, reopen a recent one, and what the app can do. -->
     <div id="empty">
-      <p>Open a PDF to start reading</p>
-      <button id="open-empty">Open PDF…</button>
+      <div class="start">
+        <h1 class="start-title">ReadBuddy</h1>
+        <p class="start-lede">Open a PDF to start reading.</p>
+        <button id="open-empty" class="primary start-open">Open PDF…</button>
+        <section id="recent" class="start-section" hidden aria-labelledby="recent-label">
+          <h2 id="recent-label" class="start-label">Recent</h2>
+          <ul id="recent-list"></ul>
+        </section>
+        <section class="start-section" aria-labelledby="features-label">
+          <h2 id="features-label" class="start-label">While you read</h2>
+          <ul class="start-features">
+            <li><span class="feature-icon" data-icon="sparkles"></span><span><b>Ask</b> Select a passage and ask Claude about it.</span><kbd>A</kbd></li>
+            <li><span class="feature-icon" data-icon="ruler"></span><span><b>Ruler</b> Frosts everything below the line you're on.</span><kbd>R</kbd></li>
+            <li><span class="feature-icon" data-icon="notes"></span><span><b>Notes</b> Your notes and to-dos, pinned to the page.</span><kbd>N</kbd></li>
+          </ul>
+        </section>
+      </div>
     </div>
 
-    <button id="back-to-ruler" class="pill" hidden>↓ Back to reading position</button>
+    <button id="back-to-ruler" class="pill" hidden>↓ Back to the ruler</button>
 
     <!-- The side panel: Ask AI (one conversation per book, plus side threads) and Notes. -->
     <aside id="ai-panel" hidden aria-label="Side panel">
@@ -156,16 +183,61 @@
         <button id="thread-back" class="tool" data-icon="back" title="Back to the main conversation (Esc)" aria-label="Back to the main conversation"></button>
         <span id="thread-title">Thread</span>
       </div>
-      <div id="chat-messages" hidden></div>
+      <!-- role="log": the conversation. Its own live updates are off (it's redrawn while
+           answers stream); finished answers are announced through #sr-status instead. -->
+      <div id="chat-messages" role="log" aria-live="off" aria-label="Conversation" hidden></div>
+      <div id="sr-status" class="visually-hidden" aria-live="polite"></div>
       <div id="ai-empty">
-        <p>Ask anything about what you're reading.</p>
-        <p>Each question includes the pages on screen, or your selection if you've made one. Select text and click <b>Ask</b>, or press <kbd>A</kbd> to ask about the text above the ruler's paper.</p>
-        <p><button id="ai-key-link" class="link-button">API key…</button></p>
+        <!-- No API key yet: setting one up is the first step, right here (not a pop-up
+             that appears only after you've typed a question). -->
+        <div id="ai-setup" hidden>
+          <h2 class="empty-title">Connect Claude to start asking</h2>
+          <p class="empty-text">ReadBuddy uses your own Anthropic API key. It takes about a minute.</p>
+          <ol class="setup-steps">
+            <li>
+              <span class="step-num" aria-hidden="true">1</span>
+              <div>
+                <span>Create a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a></span>
+                <span class="hint">Billing needs to be set up there. A Claude.ai subscription doesn't include API access.</span>
+              </div>
+            </li>
+            <li>
+              <span class="step-num" aria-hidden="true">2</span>
+              <div>
+                <label for="setup-key">Paste it here</label>
+                <div class="setup-key-row">
+                  <input id="setup-key" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" />
+                  <button id="setup-connect" class="primary">Connect</button>
+                </div>
+                <p id="setup-status" class="setup-status" role="status"></p>
+              </div>
+            </li>
+            <li>
+              <span class="step-num" aria-hidden="true">3</span>
+              <div>Ask your first question below.</div>
+            </li>
+          </ol>
+          <div class="trust">
+            <p><span data-icon="lock"></span><span>Saved in your system's keychain. Sent only to Anthropic.</span></p>
+            <p><span data-icon="coin"></span><span>You pay Anthropic per question. Follow-ups reuse pages Claude already has, so they cost less than the first.</span></p>
+          </div>
+        </div>
+        <!-- Key set, nothing asked yet: a first move, one click away. -->
+        <div id="ai-start" hidden>
+          <h2 class="empty-title">Ask about what you're reading</h2>
+          <p class="empty-text">Select a passage and press <b>Ask</b>, or start with what's on screen:</p>
+          <div class="starters">
+            <button data-starter>Explain this simply</button>
+            <button data-starter>What's the key idea here?</button>
+            <button data-starter>Quiz me on this</button>
+          </div>
+          <p class="hint">Tip: with the ruler on, <kbd>A</kbd> asks about the text just above it.</p>
+        </div>
       </div>
       <div class="composer">
         <div id="memory-status" class="memory-status" hidden aria-live="polite"></div>
         <div id="context-pill" class="context-pill"></div>
-        <textarea id="chat-input" rows="2" placeholder="Ask about these pages…"></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Ask about these pages…" aria-label="Your question"></textarea>
         <div class="composer-row">
           <span class="composer-hint">Enter to send · Shift+Enter for a new line</span>
           <button id="chat-send" class="primary">Send</button>
@@ -185,7 +257,7 @@
         <div id="notes-status" class="memory-status" hidden aria-live="polite"></div>
         <div id="notes-list"></div>
         <div id="notes-empty">
-          <p id="notes-empty-all">Your own notes about the book. Select text and click <b>Note</b>, or press <kbd>N</kbd> to note the text above the ruler's paper (or the current page). Tick <b>To-do</b> for things to come back to.</p>
+          <p id="notes-empty-all">Your own notes about the book. Select text and click <b>Note</b>, or press <kbd>N</kbd> to note the text above the ruler (or the current page). Tick <b>To-do</b> for things to come back to.</p>
           <p id="notes-empty-todo" hidden>No to-dos. Tick <b>To-do</b> when you write a note to add one.</p>
           <p class="notes-hint">Claude reads your notes near where you ask, so it knows what you found important.</p>
         </div>
@@ -193,9 +265,9 @@
     </aside>
 
     <!-- Appears next to a text selection. -->
-    <div id="ask-popover" hidden>
-      <button data-action="ask" data-icon="sparkles">Ask</button>
-      <button data-action="note" data-icon="note">Note</button>
+    <div id="ask-popover" role="toolbar" aria-label="Selection" hidden>
+      <button data-action="ask" data-icon="sparkles" title="Ask about this passage (A)">Ask</button>
+      <button data-action="note" data-icon="note" title="Write a note about this passage (N)">Note</button>
     </div>
 
     <dialog id="key-dialog">
@@ -203,10 +275,10 @@
       <p>
         ReadBuddy asks Claude using your own API key. Create one at
         <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>
-        (billing must be set up; a Claude.ai subscription doesn't include API access).
+        (billing needs to be set up there; a Claude.ai subscription doesn't include API access).
       </p>
-      <p class="muted">The key is stored encrypted with your system's keychain and is only used by ReadBuddy's backend, never by the page.</p>
-      <input id="key-input" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" />
+      <p class="muted">Saved in your system's keychain. Sent only to Anthropic. You pay Anthropic per question; follow-ups reuse pages Claude already has, so they cost less.</p>
+      <input id="key-input" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" aria-label="API key" />
       <p id="key-status" class="muted" aria-live="polite"></p>
       <div class="dialog-buttons">
         <button id="key-remove" class="link-button danger" hidden>Remove saved key</button>

@@ -162,6 +162,16 @@ export type AiEvent =
   | { type: 'steps'; requestId: string; bookId: string; turnId: number; steps: ToolStep[]; changes: NoteChange[]; notesChanged: boolean }
   | { type: 'error'; requestId: string; message: string; needsKey?: boolean }
 
+/** A book opened before, for the start screen's Recent list. */
+export interface RecentBook {
+  /** File name, e.g. "sicp.pdf" */
+  name: string
+  /** Absolute path on disk (what the backend opens). */
+  path: string
+  /** The folder it's in, for display ("~/books"). */
+  folder: string
+}
+
 /** Appearance: follow the system, or force light / dark. */
 export type Theme = 'system' | 'light' | 'dark'
 
@@ -175,6 +185,13 @@ export interface ReadBuddyApi {
   onBookOpened(callback: (book: OpenedBook) => void): void
   /** Menu commands the UI handles (e.g. 'ai-settings'). */
   onCommand(callback: (command: string) => void): void
+
+  recent: {
+    /** Books opened before, newest first (only ones still on disk). */
+    list(): Promise<RecentBook[]>
+    /** Open one of them. The backend only opens paths that are in its own list. */
+    open(path: string): Promise<void>
+  }
 
   ai: {
     /** Is an API key configured (saved in the app, or ANTHROPIC_API_KEY)? */
@@ -224,6 +241,8 @@ export const IPC = {
   showOpenDialog: 'book:show-open-dialog',
   bookOpened: 'book:opened',
   rendererReady: 'app:renderer-ready',
+  recentList: 'recent:list',
+  recentOpen: 'recent:open',
   command: 'app:command',
   aiHasKey: 'ai:has-key',
   aiSetKey: 'ai:set-key',

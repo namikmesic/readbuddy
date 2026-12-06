@@ -29,6 +29,19 @@ html, body {
 
 [hidden] { display: none !important; }
 
+/* Keyboard focus is always visible (mouse clicks don't show it: :focus-visible). */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Read by screen readers, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.hint { display: block; color: var(--muted); font-size: 12px; line-height: 1.45; }
+
 /* --- Toolbar --- */
 #toolbar {
   position: absolute;
@@ -90,19 +103,61 @@ button:hover { border-color: var(--muted); }
 .pdfViewer .spread .page { margin: 0 0 1px; vertical-align: top; }
 .pdfViewer .spread .page + .page { margin-left: 1px; }
 
-/* --- Empty state & errors --- */
+/* --- Start screen & errors --- */
 #empty {
   position: absolute;
   inset: var(--toolbar-h) 0 0 0;
+  overflow-y: auto;
+  display: flex;
+  justify-content: center;
+  padding: 0 24px;
+}
+.start {
+  width: 100%;
+  max-width: 460px;
+  margin: auto 0; /* centred vertically when it fits, scrolls when it doesn't */
+  padding: 48px 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 15px;
+  align-items: flex-start;
+  gap: 8px;
 }
-#open-empty { font-size: 14px; padding: 8px 18px; }
+.start-title { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.01em; }
+.start-lede { margin: 0 0 8px; color: var(--muted); font-size: 15px; }
+.start-open { font-size: 14px; padding: 8px 18px; }
+.start-section { align-self: stretch; margin-top: 24px; display: flex; flex-direction: column; gap: 8px; }
+.start-label { margin: 0; color: var(--muted); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+#recent-list, .start-features { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.recent-book {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+}
+.recent-book:hover { background: var(--hover); }
+.recent-name { font-size: 14px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-folder { color: var(--muted); font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.start-features li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bar);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.start-features li > span:nth-child(2) { flex: 1; }
+.start-features b { display: block; font-weight: 600; }
+.feature-icon { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 8px; background: var(--tint); color: var(--accent); }
+.feature-icon .icon-svg { width: 18px; height: 18px; }
 
 #error {
   position: absolute;
@@ -324,6 +379,19 @@ button:disabled { opacity: 0.5; cursor: default; }
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
 }
 #ask-popover[hidden] { display: none !important; }
+
+/* Keyboard focus is always visible (mouse clicks don't show it: :focus-visible). */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Read by screen readers, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.hint { display: block; color: var(--muted); font-size: 12px; line-height: 1.45; }
 #ask-popover button { border: none; padding: 4px 10px; border-radius: 6px; font-size: 12.5px; }
 #ask-popover button { display: inline-flex; align-items: center; gap: 5px; }
 #ask-popover .icon-svg { width: 14px; height: 14px; }
@@ -333,7 +401,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .highlight-layer { position: absolute; top: 0; left: 0; z-index: 5; pointer-events: none; }
 .highlight { position: absolute; top: 0; left: 0; background: var(--hl); mix-blend-mode: multiply; border-radius: 2px; }
 .highlight.active { background: var(--hl-active); }
-.highlight.notes { background: var(--note-hl); }
+.highlight.notes { background: var(--note-hl); box-shadow: inset 0 -2px 0 var(--note); } /* underline: not told apart by colour alone */
 .highlight.notes.active { background: var(--note-hl-active); }
 
 /* API key dialog */
@@ -371,6 +439,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* Settings, far right of the toolbar (the title's flex: 1 pushes it there). */
 #settings-menu { margin-left: 4px; }
 .key-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.check-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; cursor: pointer; }
+.check-row .hint { margin-top: 2px; }
+.check-row input { flex: none; margin: 2px 0 0; width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
 #key-state { color: var(--muted); font-size: 13px; }
 #key-state.ok { color: inherit; }
 
@@ -396,6 +467,25 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tool:hover { background: var(--hover); color: var(--text); border: none; }
 .tool[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .tool[aria-pressed="true"] { background: var(--tint); color: var(--accent); border: none; }
+/* The main action: the one labelled, filled button. Hover and "panel open" mix in the
+   text colour, so they get darker in light mode and lighter in dark mode (contrast with
+   the label holds either way). */
+#toolbar .ask-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin-left: 6px;
+  padding: 0 12px 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--bar);
+  font-weight: 600;
+}
+#toolbar .ask-button .icon-svg { width: 15px; height: 15px; }
+#toolbar .ask-button:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+#toolbar .ask-button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 72%, var(--text)); }
 .icon-svg {
   width: 18px;
   height: 18px;
@@ -407,19 +497,19 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 .split { gap: 0; }
 .split .tool { border-radius: 7px 0 0 7px; }
-.split .tool.chevron { width: 16px; border-radius: 0 7px 7px 0; }
+.split .tool.chevron { width: 24px; border-radius: 0 7px 7px 0; } /* 24px: WCAG 2.5.8 minimum target */
 .split .tool.chevron .icon-svg { width: 13px; height: 13px; }
 .divider { width: 1px; height: 18px; background: var(--border); margin: 0 6px; flex: none; }
 
-/* Page number and zoom: plain text until hovered / focused. */
+/* Page number and zoom: a light outline at rest, so they read as controls. */
 #toolbar select, #page-number {
-  border: none;
+  border: 1px solid var(--border);
   background: none;
   border-radius: 7px;
   padding: 4px 6px;
   color: var(--text);
 }
-#toolbar select:hover, #page-number:hover, #page-number:focus { background: var(--hover); outline: none; }
+#toolbar select:hover, #page-number:hover, #page-number:focus { background: var(--hover); }
 #page-number { width: 52px; }
 #page-number::-webkit-inner-spin-button { display: none; }
 #zoom { width: 92px; text-align: center; text-align-last: center; appearance: none; cursor: pointer; }
@@ -461,8 +551,49 @@ body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user
   flex-direction: column;
   gap: 12px;
 }
-#ai-empty { flex: 1; }
-#ai-empty .link-button { color: var(--muted); font-size: 12px; }
+/* Nothing asked yet: setup (no key) or a first move (starters). */
+#ai-empty { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 18px 16px; }
+#ai-setup, #ai-start { display: flex; flex-direction: column; gap: 12px; }
+.empty-title { margin: 0; font-size: 16px; font-weight: 600; }
+.empty-text { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.starters { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.starters button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13.5px;
+}
+.starters button::after { content: '→'; color: var(--accent); }
+.starters button:hover { border-color: var(--accent); }
+.setup-steps { margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 14px; font-size: 13.5px; line-height: 1.45; }
+.setup-steps li { display: flex; gap: 12px; }
+.setup-steps li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.setup-steps a { color: var(--accent); }
+.step-num {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--tint);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.setup-key-row { display: flex; gap: 6px; }
+.setup-key-row input { flex: 1; min-width: 0; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+.setup-status:empty { display: none; }
+.setup-status { margin: 0; font-size: 12.5px; color: var(--muted); }
+.setup-status.ok { color: var(--note); }
+.setup-status.error { color: var(--error); }
+.trust { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding: 12px 14px; border-radius: 10px; background: var(--bg); font-size: 12.5px; line-height: 1.5; }
+.trust p { margin: 0; display: flex; gap: 10px; }
+.trust .icon-svg { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--muted); }
 
 .turn.user { align-self: flex-end; max-width: 88%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .turn-meta { display: flex; gap: 6px; align-items: center; }
@@ -555,7 +686,7 @@ body.resizing-panel, body.resizing-panel * { cursor: col-resize !important; user
 .thread-root { padding-bottom: 4px; }
 
 /* --- Memory ---------------------------------------------------------------------- */
-.turn.compacted { opacity: 0.62; }
+/* Compacted turns: no fading (it pushed grey text under 4.5:1); the divider above says they're in memory. */
 .memory-divider {
   display: flex;
   align-items: center;

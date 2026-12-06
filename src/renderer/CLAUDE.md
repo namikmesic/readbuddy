@@ -7,12 +7,12 @@ everything outside the page goes through `window.readbuddy` (see `src/shared/api
 
 | Path | Responsibility |
 |---|---|
-| `index.html` | all static markup: toolbar, popovers (`#display-panel` page layout, `#ruler-panel`, `#settings-panel` appearance + API key), the side panel `#ai-panel` (`#panel-tabs`, `#chat-view`, `#notes-view`), `#ask-popover` (Ask / Note), `#key-dialog`, CSP |
+| `index.html` | all static markup: toolbar (the labelled `.ask-button` is the main action), popovers (`#display-panel` page layout, `#ruler-panel`, `#settings-panel` appearance + API key + single-key shortcuts), start screen `#empty` (Open, `#recent`, feature cards), the side panel `#ai-panel` (`#panel-tabs`, `#chat-view` with `#ai-setup` / `#ai-start` empty states and `#sr-status`, `#notes-view`), `#ask-popover` (Ask / Note), `#key-dialog`, CSP |
 | `src/main.ts` | composition root: creates the viewer, ruler, highlights, side panel, chat and notes; wires toolbar, popovers, keyboard, clicks, restore |
 | `src/panel.ts` | `SidePanel`: the right-hand panel's frame: tabs (`'chat' \| 'notes'`), open/close, resizing. `onChange` listeners |
 | `src/styles.css` | layout, theme tokens (`light-dark()`, `[data-theme]`), components |
 | `src/zoom.ts` | fit-width / fit-page from the book's *typical* page size (not page 1) |
-| `src/storage.ts` | localStorage: ruler settings, per-book position (debounced per book, flushed on `pagehide`) |
+| `src/storage.ts` | localStorage: ruler settings, single-key shortcuts on/off, per-book position (debounced per book, flushed on `pagehide`) |
 | `src/icons.ts` | inline SVG icons; `data-icon="name"` in HTML, `fillIcons()` fills them |
 | `src/ruler/` | reading ruler (see `src/ruler/CLAUDE.md`) |
 | `src/ai/` | chat, anchors, highlights (see `src/ai/CLAUDE.md`) |
@@ -51,7 +51,20 @@ interface, expose callbacks rather than reaching into globals.
   Clicking a highlight opens its question or note (`highlights.marksAt` returns every hit;
   the open tab's source wins, else the question).
 - Single-key shortcuts (R, A, N, arrows, j/k, 1/2/3) are ignored while typing in
-  inputs/textarea or with Alt held. Cmd/Ctrl shortcuts: J (chat), = - 0 (zoom).
+  inputs/textarea or with Alt held. Character keys can be turned off in Settings
+  (`singleKeys`, WCAG 2.1.4); arrows keep working. Cmd/Ctrl shortcuts: J (chat), = - 0 (zoom).
+- The Ask / Note bar (`#ask-popover`) follows any selection: after mouseup for the mouse,
+  250ms after `selectionchange` settles for the keyboard. It sits above the selection
+  (over text already read), below only when there's no room.
+- The user-facing name is "ruler" everywhere (toolbar, panel, "Back to the ruler"). "Paper" is
+  only the code's word for the frosted layer.
+
+## Accessibility (keep it)
+
+- `:focus-visible` outline on everything; don't add `outline: none`.
+- Targets at least 24px (the ruler chevron).
+- Questions vs notes differ by shape too: notes' highlights are underlined.
+- Finished answers are announced through `#sr-status` (the chat list's own live updates are off).
 
 ## Theming
 

@@ -48,6 +48,26 @@ export function saveRulerSettings(settings: RulerSettings): void {
   write(SETTINGS_KEY, settings)
 }
 
+// Single-key shortcuts (R, A, N, J/K, 1–3, [ ]) can be turned off in Settings
+// (WCAG 2.1.4: speech-input users trigger them by accident). On by default.
+const SINGLE_KEYS_KEY = 'readbuddy.singleKeys'
+
+export function loadSingleKeys(): boolean {
+  try {
+    return localStorage.getItem(SINGLE_KEYS_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+export function saveSingleKeys(on: boolean): void {
+  try {
+    localStorage.setItem(SINGLE_KEYS_KEY, on ? 'on' : 'off')
+  } catch {
+    // not remembered; fine
+  }
+}
+
 export function loadBookState(fingerprint: string): Partial<BookState> | null {
   return read<BookState>(bookKey(fingerprint))
 }
