@@ -8,7 +8,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { app, safeStorage } from 'electron'
 import { existsSync } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AiEvent, AskRequest, AskStarted, NoteChange, ReaderNote, SetKeyResult, ToolStep } from '../shared/api'
 import * as memory from './memory'
@@ -36,13 +36,30 @@ How to answer:
 
 const keyFile = (): string => join(app.getPath('userData'), 'anthropic-key.bin')
 
+// The async safeStorage API (Electron 45+) asks the OS keychain off the main thread.
+// The sync one blocks the whole main process while the keychain answers (on Linux
+// that can mean waiting for an "unlock your keyring" dialog) and is deprecated.
+// Keys saved with the old sync encryptString still decrypt with decryptStringAsync.
 async function loadKey(): Promise<string | null> {
-  if (!existsSync(keyFile()) || !safeStorage.isEncryptionAvailable()) return null
+  if (!existsSync(keyFile()) || !(await safeStorage.isAsyncEncryptionAvailable())) return null
+  let key: string
   try {
-    return safeStorage.decryptString(await readFile(keyFile()))
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(await readFile(keyFile()))
+    key = result
+    // The OS rotated its key or a stronger one is available: save it again under
+    // the current key. Not fatal if that fails, the old file still decrypts.
+    if (shouldReEncrypt) await saveKey(key).catch(() => undefined)
   } catch {
     return null // unreadable (e.g. copied from another machine): treat as no key
   }
+  return key
+}
+
+/** Write to a temp file, then rename: a crash mid-write never leaves half a key file. */
+async function saveKey(key: string): Promise<void> {
+  const tmp = keyFile() + '.tmp'
+  await writeFile(tmp, await safeStorage.encryptStringAsync(key))
+  await rename(tmp, keyFile())
 }
 
 /** A client using the saved key, or ANTHROPIC_API_KEY from the environment. */
@@ -66,10 +83,10 @@ export async function setKey(key: string): Promise<SetKeyResult> {
   } catch (err) {
     return { ok: false, error: describeError(err).message }
   }
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) {
     return { ok: false, error: 'The key works, but this system has no secure storage for it. Set ANTHROPIC_API_KEY instead.' }
   }
-  await writeFile(keyFile(), safeStorage.encryptString(key))
+  await saveKey(key)
   return { ok: true }
 }
 

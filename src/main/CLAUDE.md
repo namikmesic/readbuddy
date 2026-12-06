@@ -161,5 +161,9 @@ Books are identified by the PDF's fingerprint (`bookId`), not by path.
 ## Gotchas
 
 - `@anthropic-ai/sdk` beta namespace (`client.beta.messages`) is used for the fallback beta.
+- The API key uses the **async** `safeStorage` calls (`isAsyncEncryptionAvailable`,
+  `encryptStringAsync`, `decryptStringAsync`); the sync ones are deprecated and block the
+  main process while the OS keychain answers. If `decryptStringAsync` says
+  `shouldReEncrypt`, `loadKey` saves the key again. Writes go to a temp file, then rename.
 - `describeError` maps SDK error classes to plain-language messages; add new cases there.
 - Anything that streams must end in exactly one `done` or `error` event per `requestId`.
