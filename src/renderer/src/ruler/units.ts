@@ -11,7 +11,7 @@ import { xAtOffset, type Line, type PageLines } from './lines'
 
 export type StepMode = 'line' | 'sentence' | 'paragraph'
 
-export interface UnitRow {
+interface UnitRow {
   line: number // index into PageLines.lines
   x0: number
   x1: number

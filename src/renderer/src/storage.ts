@@ -5,7 +5,7 @@
 
 import { DEFAULT_RULER, type RulerPosition, type RulerSettings } from './ruler/ruler'
 
-export interface BookState {
+interface BookState {
   page: number
   scale: string // PDF.js scale value: "page-width", "page-fit" or a number like "1.25"
   spread: number // 0 single page, 1 two pages, 2 two pages with cover alone

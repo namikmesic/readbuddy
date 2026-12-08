@@ -16,16 +16,16 @@ import { FakeAnthropic } from './fakeAnthropic'
 
 export { expect }
 
-export const ROOT = resolve(__dirname, '../..')
+const ROOT = resolve(__dirname, '../..')
 export const FIXTURES = join(ROOT, 'tests/fixtures')
 export const BOOK = join(FIXTURES, 'csapp-like.pdf')
-export const COVERAGE = process.env['READBUDDY_COVERAGE'] === '1'
-export const RAW_COVERAGE_DIR = join(ROOT, 'coverage/.v8')
+const COVERAGE = process.env['READBUDDY_COVERAGE'] === '1'
+const RAW_COVERAGE_DIR = join(ROOT, 'coverage/.v8')
 
 // In Node, the electron package exports the path of its binary.
 const electronBinary = createRequire(__filename)('electron') as string
 
-export interface LaunchOptions {
+interface LaunchOptions {
   /** A PDF to open, or null for the start screen. Default: the test book. */
   book?: string | null
   /** API key in the environment. Default: a dummy key; null for none. */
@@ -36,7 +36,7 @@ export interface LaunchOptions {
   size?: { width: number; height: number }
 }
 
-export interface Launched {
+interface Launched {
   app: ElectronApplication
   win: Page
   /** Page errors seen so far (uncaught exceptions in the UI). */

@@ -17,7 +17,7 @@ import type { AddressInfo } from 'node:net'
 export const GOOD_KEY = 'sk-ant-good'
 export const REVOKED_KEY = 'sk-ant-revoked'
 
-export const ANSWERS = [
+const ANSWERS = [
   "**Why `200 * 300 * 400 * 500` is negative**\n\n- The true product is 12,000,000,000.\n- A 32-bit `int` *wraps around*, like an odometer.\n  - nested: the leftmost bit has **negative** weight\n\n**Why `(3.14 + 1e20) - 1e20` is 0.0**\n\n| Type | Precise? | Range |\n|---|---|---|\n| int | yes | small |\n| double | no | huge |\n\n> Integers are precise but limited; floats are wide but approximate.\n\n```c\nint x = 200 * 300 * 400 * 500;\n```\n\nSee [the IEEE 754 standard](https://en.wikipedia.org/wiki/IEEE_754). <script>window.__pwned=1</script><img src=x onerror=\"window.__pwned=2\">",
   'The kernel sits **between** your program and the hardware.\n\n- **Files** stand in for I/O devices\n- **Virtual memory** stands in for RAM and disk\n- **Processes** stand in for a running program\n\nSo a program never talks to the disk directly: it asks the kernel, using `read()` and `write()`.',
   'Caches are another layer of the same idea: a *small, fast* copy of data the CPU will probably need soon.'
@@ -42,7 +42,7 @@ export interface MessagesBody {
   output_config?: { format?: unknown }
   [key: string]: unknown
 }
-export interface Recorded {
+interface Recorded {
   method: string
   url: string
   headers: IncomingMessage['headers']

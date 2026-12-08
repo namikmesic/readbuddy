@@ -11,13 +11,13 @@ import type { Anchor, PageRect } from '../../../shared/api'
 
 /** Something to highlight: a passage you asked about (id = the question's turn id)
  *  or a note (id = the note's id). */
-export interface Mark {
+interface Mark {
   id: number
   rects: PageRect[]
 }
 
 /** Who a mark belongs to. Also its CSS class (its colour). */
-export type MarkSource = 'chat' | 'notes'
+type MarkSource = 'chat' | 'notes'
 
 interface ViewerLike {
   getPageView(index: number): { div: HTMLDivElement } | undefined

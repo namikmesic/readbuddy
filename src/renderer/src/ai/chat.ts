@@ -56,7 +56,7 @@ const pageLabel = (pages: number[]): string => {
   return contiguous ? `pp. ${sorted[0]}–${sorted[sorted.length - 1]}` : `pp. ${sorted.join(', ')}`
 }
 
-export interface ChatHost {
+interface ChatHost {
   /** Pages currently on screen. */
   visiblePages(): number[]
   /** Scroll the book so a content-coordinate y is in view. */

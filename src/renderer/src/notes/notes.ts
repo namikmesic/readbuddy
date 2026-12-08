@@ -30,7 +30,7 @@ const readingOrder = (a: ReaderNote, b: ReaderNote): number =>
   (a.anchor.rects?.[0]?.y ?? -1) - (b.anchor.rects?.[0]?.y ?? -1) ||
   a.createdAt - b.createdAt
 
-export interface NotesHost {
+interface NotesHost {
   /** Scroll the book so a content-coordinate y is in view. */
   scrollToContentY(y: number): void
   goToPage(page: number): void
@@ -126,11 +126,6 @@ export class NotesPanel {
     el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
     el?.classList.add('flash')
     setTimeout(() => el?.classList.remove('flash'), 1200)
-  }
-
-  /** Is the note editor open? (Esc in the book shouldn't do other things then.) */
-  get isEditing(): boolean {
-    return this.editing !== null
   }
 
   // --- Changing notes ------------------------------------------------------------------

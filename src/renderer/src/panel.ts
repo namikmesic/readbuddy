@@ -4,7 +4,7 @@
 // left edge; double-click it to reset). What's inside each tab belongs to AiChat
 // and NotesPanel, which call show()/hide() and get told through onChange.
 
-export type PanelTab = 'chat' | 'notes'
+type PanelTab = 'chat' | 'notes'
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
 
@@ -29,10 +29,6 @@ export class SidePanel {
 
   get isOpen(): boolean {
     return !this.el.hidden
-  }
-
-  get tab(): PanelTab {
-    return this.current
   }
 
   /** Is this tab what's on screen right now? */

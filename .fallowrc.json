@@ -5,5 +5,25 @@
   // (index.html loads it) and the build config (so the plugins it imports count as used).
   "entry": ["src/renderer/src/main.ts", "electron.vite.config.ts"],
   // Measured test coverage for the CRAP scores, from `npm run coverage` (unit + e2e).
-  "health": { "coverage": "coverage/coverage-final.json" }
+  "health": { "coverage": "coverage/coverage-final.json" },
+  // The three Electron processes only share src/shared (types and channel names).
+  // Anything else crosses over IPC, never an import.
+  "boundaries": {
+    "zones": [
+      { "name": "main", "patterns": ["src/main/**"] },
+      { "name": "preload", "patterns": ["src/preload/**"] },
+      { "name": "renderer", "patterns": ["src/renderer/**"] },
+      { "name": "shared", "patterns": ["src/shared/**"] },
+      { "name": "tests", "patterns": ["tests/**"] }
+    ],
+    "rules": [
+      { "from": "main", "allow": ["shared"] },
+      { "from": "preload", "allow": ["shared"] },
+      { "from": "renderer", "allow": ["shared"] },
+      { "from": "shared", "allow": [] },
+      { "from": "tests", "allow": ["main", "preload", "renderer", "shared"] }
+    ]
+  },
+  // House rules from CLAUDE.md (no Node in the renderer, no HTML injection, the key stays in ai.ts).
+  "rulePacks": ["fallow-rules.json"]
 }

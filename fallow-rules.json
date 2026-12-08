@@ -1,0 +1,37 @@
+{
+  "$schema": "./node_modules/fallow/rule-pack-schema.json",
+  "version": 1,
+  "name": "readbuddy",
+  "description": "House rules from CLAUDE.md that the code must keep",
+  "rules": [
+    {
+      "id": "renderer-no-node",
+      "kind": "banned-import",
+      "zones": ["renderer"],
+      "specifiers": ["electron", "@anthropic-ai/sdk", "node:fs", "node:fs/promises", "node:path", "node:child_process", "node:sqlite", "node:os", "fs", "path", "child_process"],
+      "message": "The renderer has no Node access (sandbox, contextIsolation). Go through window.readbuddy and an IPC handler in src/main/index.ts."
+    },
+    {
+      "id": "renderer-no-html-injection",
+      "kind": "banned-effect",
+      "zones": ["renderer"],
+      "effects": ["dom"],
+      "message": "Model output and book text are untrusted: build elements with textContent, and render Markdown only through renderMarkdown (marked + DOMPurify)."
+    },
+    {
+      "id": "no-eval",
+      "kind": "banned-call",
+      "files": ["src/**"],
+      "callees": ["eval", "Function"],
+      "message": "No code from strings: the CSP forbids it in the page, and nothing here needs it."
+    },
+    {
+      "id": "api-key-only-in-ai",
+      "kind": "banned-call",
+      "files": ["src/**"],
+      "exclude": ["src/main/ai.ts"],
+      "callees": ["electron.safeStorage.*", "safeStorage.*"],
+      "message": "The API key is read and written only in src/main/ai.ts; it never reaches the renderer."
+    }
+  ]
+}

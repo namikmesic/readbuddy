@@ -16,7 +16,7 @@
 
 import type { TextContent, TextItem } from 'pdfjs-dist/types/src/display/api'
 
-export interface Rect {
+interface Rect {
   left: number
   top: number
   right: number
@@ -24,7 +24,7 @@ export interface Rect {
 }
 
 /** Where a piece of the line's text sits horizontally. */
-export interface TextSpan {
+interface TextSpan {
   start: number // offset into Line.text
   end: number
   left: number
@@ -53,7 +53,7 @@ export interface PageLines {
 }
 
 /** The subset of PDF.js's PageViewport we need. */
-export interface ViewportLike {
+interface ViewportLike {
   width: number
   height: number
   transform: number[]

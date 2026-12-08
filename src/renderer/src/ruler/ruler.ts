@@ -151,10 +151,6 @@ export class ReadingRuler {
     this.draw(false)
   }
 
-  get enabled(): boolean {
-    return this.settings.enabled
-  }
-
   /** The reading position, in a form that survives switching sentence/line mode. */
   get position(): RulerPosition | null {
     const row = this.cur && this.unitsSync(this.cur.page)?.[this.cur.unit]?.rows[0]
