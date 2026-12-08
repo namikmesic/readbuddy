@@ -9,12 +9,14 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite build && electron .",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "fallow": "fallow"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
     "electron": "^45.5.0",
     "electron-vite": "^6.0.0",
+    "fallow": "^3.55.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vite-plugin-static-copy": "^4.1.1"

@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/fallow/schema.json",
+  // fallow has no electron-vite plugin. It finds main, preload and index.html from
+  // package.json and the HTML itself, but not these two: the renderer's script
+  // (index.html loads it) and the build config (so the plugins it imports count as used).
+  "entry": ["src/renderer/src/main.ts", "electron.vite.config.ts"]
+}
