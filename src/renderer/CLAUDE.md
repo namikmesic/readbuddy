@@ -12,12 +12,11 @@ everything outside the page goes through `window.readbuddy` (see `src/shared/api
 | `src/bookView.ts` | `createViewer()` (PDF.js viewer on `#viewerContainer` / `#viewer`) and `BookView`: the open book: opening, page number box, saving and restoring the place, zoom and layout restore, back-to-ruler button |
 | `src/commands.ts` | `listenForInput`: keyboard shortcuts, clicks in the book (Alt+click, highlights), menu commands from the backend |
 | `src/keyboard.ts` | the shortcut tables (which key does what, and when keys are ignored); `commands.ts` supplies the actions |
-| `src/toolbar.ts` | theme on first paint, `Popovers` (one open at a time), `DisplayChoices` (page layout), `SettingsPanel` |
-| `src/rulerControls.ts` | the ruler's toolbar button and settings panel |
+| `src/toolbar.ts` | theme on first paint, `Popovers` (one open at a time) and what's in each: `DisplayChoices` (page layout, theme), `RulerControls` (also the ruler's on/off button), `SettingsPanel` |
 | `src/selectionBar.ts` | the Ask / Note bar that follows a selection |
 | `src/startScreen.ts` | the start screen: Open, recent books |
 | `src/dom.ts` | `$()` by id, segmented-button helpers |
-| `src/panel.ts` | `SidePanel`: the right-hand panel's frame: tabs (`'chat' \| 'notes'`), open/close, resizing. `onChange` listeners |
+| `src/panel.ts` | `SidePanel`: the right-hand panel's frame: tabs (`'chat' \| 'notes'`), the toolbar buttons that open them, open/close, resizing. `onChange` listeners |
 | `src/styles.css` | layout, theme tokens (`light-dark()`, `[data-theme]`), components |
 | `src/zoom.ts` | fit-width / fit-page from the book's *typical* page size (not page 1) |
 | `src/storage.ts` | localStorage: ruler settings, single-key shortcuts on/off, per-book position (debounced per book, flushed on `pagehide`) |

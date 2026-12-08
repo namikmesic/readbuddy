@@ -83,6 +83,8 @@ test('starters, Stop while streaming, and the passage pill', async ({ launch, fa
   await waitForAnswers(win, 1)
   expect(lastText(fake.asks()[0]!)).toContain('Quiz me on this')
   await expect(win.locator('#ai-empty')).toBeHidden()
+  // Screen readers hear the finished answer once (the list's own live updates are off).
+  await expect(win.locator('#sr-status')).toContainText('Claude:')
 
   // Enter while an answer streams doesn't send another; Stop ends it.
   await send(win, 'A long one please')
@@ -108,6 +110,14 @@ test('starters, Stop while streaming, and the passage pill', async ({ launch, fa
   await win.focus('#chat-input')
   await win.keyboard.press('Escape')
   await expect(win.locator('#chat-input')).not.toBeFocused()
+
+  // Back to the chat tab from Notes: it shows the latest messages, not the top.
+  const list = win.locator('#chat-messages')
+  await list.evaluate((el) => (el.scrollTop = 0))
+  await win.click('#panel-tabs [data-tab="notes"]')
+  await win.click('#panel-tabs [data-tab="chat"]')
+  await expect.poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
+  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true) // there was somewhere to scroll
   expect(errors).toEqual([])
 })
 

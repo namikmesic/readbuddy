@@ -12,9 +12,8 @@ import { listenForKeys, type Action } from './keyboard'
 import type { NotesPanel } from './notes/notes'
 import type { SidePanel } from './panel'
 import type { ReadingRuler } from './ruler/ruler'
-import type { RulerControls } from './rulerControls'
 import type { SelectionBar } from './selectionBar'
-import type { Popovers, SettingsPanel } from './toolbar'
+import type { Popovers, RulerControls, SettingsPanel } from './toolbar'
 import type { ZoomControl } from './zoom'
 
 interface InputParts {

@@ -20,10 +20,9 @@ export class SidePanel {
       const tab = (e.target as HTMLElement).closest<HTMLElement>('[data-tab]')?.dataset.tab as PanelTab | undefined
       if (tab) this.show(tab)
     })
-    // The toolbar buttons show which tab is open. (The chat's button opens the chat
-    // itself: AiChat.setOpen also scrolls to the latest answer.)
+    // The toolbar buttons open their tab (or close the panel) and show which tab is open.
     const toolbar: Record<PanelTab, HTMLElement> = { chat: $('ai-toggle'), notes: $('notes-toggle') }
-    toolbar.notes.addEventListener('click', () => this.toggle('notes'))
+    for (const [tab, button] of Object.entries(toolbar)) button.addEventListener('click', () => this.toggle(tab as PanelTab))
     this.onChange((open, current) => {
       // The book makes room for the panel; "fit width" re-fits through the zoom ResizeObserver.
       document.body.classList.toggle('ai-open', open)

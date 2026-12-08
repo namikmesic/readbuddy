@@ -7,6 +7,10 @@
 //   - Older messages moved into memory stay readable, below a divider that says so.
 // While an answer streams, only that answer is redrawn, at most once per frame.
 // turnView.ts draws each turn; conversation.ts says which turns belong where.
+//
+// The empty panel's starter questions are here too, and what screen readers hear:
+// the list is role="log" with its own live updates off (it's redrawn every frame while
+// an answer streams), so a finished answer is read out once through #sr-status instead.
 
 import type { Turn } from '../../../shared/api'
 import { $ } from '../dom'
@@ -17,7 +21,14 @@ import { TurnView, type TurnActions } from './turnView'
 interface ChatListActions extends TurnActions {
   /** Show the side thread on a main-conversation question. */
   openThread(rootId: number): void
+  /** The thread bar's Back. */
+  closeThread(): void
+  /** A starter was clicked: ask it about what's on screen (or the chosen passage). */
+  ask(question: string): void
 }
+
+/** Long answers are read up to here; the rest can be read in the conversation. */
+const READ_OUT_MAX = 1200
 
 /** What a draw shows: every turn of the book, the open thread (null: main), the answer streaming. */
 interface Shown {
@@ -37,12 +48,17 @@ export class ChatList {
   private readonly list = $<HTMLDivElement>('chat-messages')
   private readonly empty = $<HTMLElement>('ai-empty')
   private readonly threadBar = $<HTMLElement>('thread-bar')
+  private readonly live = $('sr-status')
   private readonly view: TurnView
   private shown: Shown = { turns: [], thread: null, streaming: null }
   private frameQueued = false
 
   constructor(private readonly actions: ChatListActions) {
     this.view = new TurnView(actions)
+    $('thread-back').addEventListener('click', () => actions.closeThread())
+    for (const b of $('ai-start').querySelectorAll<HTMLButtonElement>('[data-starter]')) {
+      b.addEventListener('click', () => actions.ask(b.textContent ?? ''))
+    }
   }
 
   /** Another book: nothing shown, no cached Markdown. */
@@ -78,7 +94,7 @@ export class ChatList {
     })
   }
 
-  elementOf(turnId: number): HTMLElement | null {
+  private elementOf(turnId: number): HTMLElement | null {
     return this.list.querySelector<HTMLElement>(`[data-turn="${turnId}"]`)
   }
 
@@ -93,6 +109,20 @@ export class ChatList {
     if (!flash) return
     el?.classList.add('flash')
     setTimeout(() => el?.classList.remove('flash'), 1200)
+  }
+
+  /** Say something once to screen readers. Cleared first, so the same words twice in a
+   *  row are still read. */
+  announce(message: string): void {
+    this.live.textContent = ''
+    setTimeout(() => (this.live.textContent = message), 50)
+  }
+
+  /** A finished answer, read out as plain text (as drawn, if it's on screen). */
+  announceAnswer(turn: Turn): void {
+    if (turn.error && !turn.text.trim()) return this.announce(`No answer: ${turn.error}`)
+    const text = (this.elementOf(turn.id)?.textContent ?? turn.text).replace(/\s+/g, ' ').trim()
+    this.announce(`Claude: ${text.length > READ_OUT_MAX ? `${text.slice(0, READ_OUT_MAX)}… (continues in the conversation)` : text}`)
   }
 
   /** A thread's top: the title bar, its question and answer, then a divider. */

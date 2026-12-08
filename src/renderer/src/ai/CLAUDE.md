@@ -7,10 +7,9 @@ decides what Claude actually gets. No API key or Claude calls here.
 | File | Responsibility |
 |---|---|
 | `chat.ts` | `AiChat`: the per-book conversation (main + side threads): its state, sending, the backend's events. Lives in the side panel's chat tab (`SidePanel`, `src/panel.ts`) and puts the parts below together |
-| `chatList.ts` | `ChatList`: draws the conversation on screen (thread head, memory divider, thread links), and redraws the streaming answer once per frame |
+| `chatList.ts` | `ChatList`: draws the conversation on screen (thread head with Back, memory divider, thread links, the empty panel's starters), redraws the streaming answer once per frame, and reads finished answers to screen readers (`#sr-status`) |
 | `turnView.ts` | `TurnView`: one turn: a question (chips, quote) or an answer (Markdown, tool steps, change cards, errors). Caches rendered Markdown |
-| `composer.ts` | `Composer`: the input, the context pill above it (`contextPill.ts`), Send/Stop, Enter/Esc |
-| `chatStatus.ts` | `ChatStatus`: the status line (memory, errors) and screen-reader announcements (`#sr-status`) |
+| `composer.ts` | `Composer`: the input, the context pill above it (`contextPill.ts`), the status line above that (memory, errors), Send/Stop, Enter/Esc |
 | `keySetup.ts` | `KeySetup`: the API key: the inline setup in the empty panel, the dialog, a question waiting for a key |
 | `nextPlace.ts` | `NextPlace`: what the next question is about (a chosen passage, the one kept after asking, or the pages on screen). No DOM |
 | `conversation.ts` | rules over a book's turns: which turns a thread has, its root's answer, follow-up counts, Retry's exchange, new and finished turns. No DOM |
@@ -61,7 +60,7 @@ decides what Claude actually gets. No API key or Claude calls here.
   thread's place, but the reader often reads on while following up. The backend drops
   pages already in the live conversation.
 - Captures `bookId` at the start and bails out if the book changed meanwhile.
-- Errors show on the status line (`showStatus`) and restore the typed question.
+- Errors show on the status line (`Composer.showStatus`) and restore the typed question.
 
 ## Events from the backend
 
@@ -88,7 +87,7 @@ memory `done`, only the `inWindow` flags are refreshed in place. Don't replace
   stays in the input, `afterKey` sends it once Connect works. The dialog is the fallback
   (existing conversation, `needsKey` errors, Settings).
 - **Screen readers:** `#chat-messages` is `role="log"` with `aria-live="off"` (it's redrawn per
-  frame while streaming). `ChatStatus.announce()` writes to `#sr-status`; `announceAnswer` reads
+  frame while streaming). `ChatList.announce()` writes to `#sr-status`; `announceAnswer` reads
   the finished answer once (first 1200 characters).
 - Highlights: one per distinct passage (deduplicated by rects), set with `setMarks('chat', …)`;
   clicking one calls `showTurn`.

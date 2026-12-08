@@ -24,9 +24,6 @@
 // ¶ p. 12") while it's on screen, so a quick follow-up doesn't need a thread. Scrolling
 // it out of view, choosing another passage or the × drops it.
 //
-// Screen readers: the list is role="log" with its own live updates off (it's redrawn
-// while streaming); a finished answer is read out once through #sr-status.
-//
 // Tool steps: when the reader asks, Claude can search, add, change or delete their
 // notes (tools in src/main/noteTools.ts). Every call shows up in the answer, where it
 // happened: searches, no-ops and errors as a quiet one-line row (click for details),
@@ -34,20 +31,19 @@
 // writing it. The Notes tab is told to reload (ChatNotes.refresh).
 
 //
-// The parts: chatList.ts draws the conversation (turnView.ts each turn), nextPlace.ts
-// decides what the next question is about, contextPill.ts shows it above the input,
-// chatStatus.ts the status line and screen-reader messages, keySetup.ts the key setup
-// and dialog, conversation.ts and places.ts the rules over turns and places.
+// The parts: chatList.ts draws the conversation (turnView.ts each turn) and reads
+// finished answers to screen readers, nextPlace.ts decides what the next question is
+// about, composer.ts is the input with that place and the status line above it,
+// keySetup.ts the key setup and dialog, conversation.ts and places.ts the rules over
+// turns and places.
 // This file holds the conversation's state, sending, and the backend's events.
 
 import type { AiEvent, Anchor, Turn } from '../../../shared/api'
 import type { BookView } from '../bookView'
-import { $ } from '../dom'
 import type { NotesPanel } from '../notes/notes'
 import type { SidePanel } from '../panel'
 import type { BookText } from './bookText'
 import { ChatList } from './chatList'
-import { ChatStatus } from './chatStatus'
 import { Composer } from './composer'
 import { finishTurn, lastExchange, newTurns, rootOf, turnsOf, updateInWindow } from './conversation'
 import type { HighlightLayer } from './highlights'
@@ -77,7 +73,6 @@ export class AiChat {
   private sending = false
   /** The question whose highlight is marked active in the book. */
   private active: number | null = null
-  private readonly status = new ChatStatus()
   private readonly composer = new Composer({
     send: (question) => void this.send(question),
     stop: () => this.stop(),
@@ -85,14 +80,16 @@ export class AiChat {
   })
   private readonly keys = new KeySetup(
     () => this.composer.focus(),
-    (message) => this.status.announce(message)
+    (message) => this.list.announce(message)
   )
   private readonly list = new ChatList({
     showNote: (id) => this.notes.show(id),
     showPlace: (turn) => this.showPlace(turn),
     undo: (turn, index, card) => void this.undoChange(turn, index, card),
     retry: () => void this.retry(),
-    openThread: (rootId) => this.openThread(rootId)
+    openThread: (rootId) => this.openThread(rootId),
+    closeThread: () => this.closeThread(),
+    ask: (question) => void this.send(question)
   })
 
   constructor(
@@ -104,18 +101,14 @@ export class AiChat {
     window.readbuddy.ai.onEvent((e) => this.onEvent(e))
     // The "Viewing pp. …" line follows scrolling.
     book.onScroll(() => this.refreshContext())
-    $('ai-toggle').addEventListener('click', () => this.setOpen(!this.isOpen))
-    // Switching to this tab: the context line may be stale (the view moved meanwhile).
+    // Showing this tab (toolbar button, tab, Ctrl+J): the context line may be stale (the
+    // view moved meanwhile), and a hidden list doesn't keep its scroll: show the latest.
     side.onChange((open, tab) => {
       if (!open || tab !== 'chat') return
       this.refreshContext()
+      this.list.scrollToEnd()
       void this.keys.refresh()
     })
-    // Starters (empty panel, with a key): one click asks about what's on screen (or the chosen passage).
-    for (const b of $('ai-start').querySelectorAll<HTMLButtonElement>('[data-starter]')) {
-      b.addEventListener('click', () => void this.send(b.textContent ?? ''))
-    }
-    $('thread-back').addEventListener('click', () => this.closeThread())
     void this.keys.refresh()
   }
 
@@ -274,7 +267,7 @@ export class AiChat {
       await this.ask(question, anchor, threadId)
     } catch (err) {
       this.composer.restore(draft)
-      this.status.show(`Couldn't send that: ${err instanceof Error ? err.message : String(err)}`, true)
+      this.composer.showStatus(`Couldn't send that: ${err instanceof Error ? err.message : String(err)}`, true)
     } finally {
       this.sending = false
       this.render()
@@ -314,7 +307,7 @@ export class AiChat {
     this.turns.push(asked, answer)
     this.streaming = { requestId, turn: answer }
     this.next.asked(anchor, threadId !== null)
-    this.status.announce('Asking Claude…')
+    this.list.announce('Asking Claude…')
     if (anchor.kind === 'selection') this.active = asked.id
     this.showLatest()
   }
@@ -341,7 +334,7 @@ export class AiChat {
     const result = await window.readbuddy.ai.undoNoteChange(bookId, turn.id, index)
     card.classList.remove('busy')
     if (this.bookId !== bookId) return
-    if (!result.ok) return this.status.show(`Couldn't undo: ${result.error}`, true)
+    if (!result.ok) return this.composer.showStatus(`Couldn't undo: ${result.error}`, true)
     const changes = [...(turn.noteChanges ?? [])]
     changes[index] = { ...changes[index], undone: true }
     turn.noteChanges = changes
@@ -359,7 +352,7 @@ export class AiChat {
 
   private async onMemory(e: Extract<AiEvent, { type: 'memory' }>): Promise<void> {
     if (e.bookId !== this.bookId) return
-    this.status.memory(e)
+    this.composer.showMemory(e)
     if (e.state !== 'done') return
     // Which turns are in memory changed. Update just that flag on the turns we
     // have, so an answer streaming (or being sent) right now isn't replaced.
@@ -401,7 +394,7 @@ export class AiChat {
     finishTurn(turn, e)
     if (e.type === 'error' && e.needsKey) this.keys.need(() => void this.retry(), e.message)
     this.render()
-    this.status.announceAnswer(turn, this.list.elementOf(turn.id))
+    this.list.announceAnswer(turn)
   }
 
   // --- Rendering --------------------------------------------------------------------

@@ -51,7 +51,7 @@ export class KeySetup {
   need(then: () => void, message?: string): void {
     this.afterKey = then
     // The setup sits inside the empty panel, which a conversation hides.
-    if (!message && !$('ai-empty').hidden && !this.setup.hidden) {
+    if (!message && this.setup.checkVisibility()) {
       this.setupStatus.className = 'setup-status'
       this.setupStatus.textContent = 'Paste your key first. Your question is kept and goes out once you’re connected.'
       this.setupKey.focus()

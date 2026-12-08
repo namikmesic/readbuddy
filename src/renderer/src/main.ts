@@ -15,10 +15,9 @@ import { fillIcons } from './icons'
 import { NotesPanel } from './notes/notes'
 import { SidePanel } from './panel'
 import { ReadingRuler } from './ruler/ruler'
-import { RulerControls } from './rulerControls'
 import { SelectionBar } from './selectionBar'
 import { setUpOpening } from './startScreen'
-import { applyInitialTheme, DisplayChoices, Popovers, SettingsPanel } from './toolbar'
+import { applyInitialTheme, DisplayChoices, Popovers, RulerControls, SettingsPanel } from './toolbar'
 import { ZoomControl } from './zoom'
 
 applyInitialTheme()
