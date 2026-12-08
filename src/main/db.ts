@@ -88,21 +88,29 @@ const MIGRATIONS: string[] = [
 
 let db: DatabaseSync | null = null
 
+/** Run `writes` as one transaction: all of them happen, or none. */
+export function inTransaction(db: DatabaseSync, writes: () => void): void {
+  db.exec('BEGIN')
+  try {
+    writes()
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
 export function getDb(): DatabaseSync {
   if (db) return db
-  db = new DatabaseSync(join(app.getPath('userData'), 'readbuddy.db'))
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
-  const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
+  const opened = new DatabaseSync(join(app.getPath('userData'), 'readbuddy.db'))
+  opened.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+  const { user_version: version } = opened.prepare('PRAGMA user_version').get() as { user_version: number }
   for (let v = version; v < MIGRATIONS.length; v++) {
-    db.exec('BEGIN')
-    try {
-      db.exec(MIGRATIONS[v])
-      db.exec(`PRAGMA user_version = ${v + 1}`)
-      db.exec('COMMIT')
-    } catch (err) {
-      db.exec('ROLLBACK')
-      throw err
-    }
+    inTransaction(opened, () => {
+      opened.exec(MIGRATIONS[v])
+      opened.exec(`PRAGMA user_version = ${v + 1}`)
+    })
   }
+  db = opened
   return db
 }

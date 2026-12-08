@@ -202,36 +202,48 @@ export function includeFor(bookId: string, anchor: Anchor, threadId?: number): R
     .all(bookId, threadId ?? -1) as unknown as { reader_notes: string }[]
   for (const r of rows) for (const n of JSON.parse(r.reader_notes) as Included[]) live.add(`${n.id}@${n.version}`)
 
-  const pages = new Set(anchor.pages)
-  const near = new Set(anchor.pages.flatMap((p) => [p - 1, p + 1]))
-  const rects = anchor.rects ?? []
+  const rank = closeness(anchor)
   return notes
     .filter((n) => !live.has(`${n.id}@${n.updatedAt}`))
-    .map((n) => {
-      const samePassage = rects.some((r) => (n.anchor.rects ?? []).some((nr) => overlaps(r, nr)))
-      // 0: the same passage, 1: the same pages, 2: a neighbouring page.
-      const score = samePassage ? 0 : n.anchor.pages.some((p) => pages.has(p)) ? 1 : n.anchor.pages.some((p) => near.has(p)) ? 2 : 3
-      return { n, score }
-    })
+    .map((n) => ({ n, score: rank(n) }))
     .filter((x) => x.score < 3)
     .sort((a, b) => a.score - b.score || b.n.updatedAt - a.n.updatedAt)
     .slice(0, MAX_INCLUDED)
     .map((x) => x.n)
 }
 
+/** How close a note is to `anchor`: 0 the same passage (rects overlap), 1 the same
+ *  pages, 2 a neighbouring page, 3 elsewhere. */
+function closeness(anchor: Anchor): (n: ReaderNote) => number {
+  const pages = new Set(anchor.pages)
+  const near = new Set(anchor.pages.flatMap((p) => [p - 1, p + 1]))
+  const rects = anchor.rects ?? []
+  return (n) => {
+    if (rects.some((r) => (n.anchor.rects ?? []).some((nr) => overlaps(r, nr)))) return 0
+    if (n.anchor.pages.some((p) => pages.has(p))) return 1
+    return n.anchor.pages.some((p) => near.has(p)) ? 2 : 3
+  }
+}
+
 const pageLabel = (pages: number[]): string => (pages.length === 1 ? `page ${pages[0]}` : `pages ${pages.join(', ')}`)
 const attr = (s: string): string => s.replace(/["<>]/g, '').replace(/\s+/g, ' ')
 
+/** One note as Claude sees it: where it is, what it's about, to-do state, who wrote it. */
+function noteXml(n: ReaderNote): string {
+  const attrs = [
+    `id="${n.id}"`,
+    `about="${pageLabel([...n.anchor.pages].sort((a, b) => a - b))}"`,
+    n.anchor.kind === 'selection' && n.anchor.text && `passage="${attr(n.anchor.text).slice(0, 160)}"`,
+    n.todo && `todo="${n.done ? 'done' : 'open'}"`,
+    n.byClaude && 'written_by="claude"'
+  ]
+  const text = n.text.length > MAX_NOTE_CHARS ? `${n.text.slice(0, MAX_NOTE_CHARS)}…` : n.text
+  return `<reader_note ${attrs.filter(Boolean).join(' ')}>\n${text.replace(/<\/reader_note>/gi, '')}\n</reader_note>`
+}
+
 /** The <reader_notes> block that goes into a question. */
 export function notesBlock(notes: ReaderNote[]): string {
-  const items = notes.map((n) => {
-    const about = n.anchor.kind === 'selection' && n.anchor.text ? ` passage="${attr(n.anchor.text).slice(0, 160)}"` : ''
-    const todo = n.todo ? ` todo="${n.done ? 'done' : 'open'}"` : ''
-    const author = n.byClaude ? ' written_by="claude"' : ''
-    const text = n.text.length > MAX_NOTE_CHARS ? `${n.text.slice(0, MAX_NOTE_CHARS)}…` : n.text
-    return `<reader_note id="${n.id}" about="${pageLabel([...n.anchor.pages].sort((a, b) => a - b))}"${about}${todo}${author}>\n${text.replace(/<\/reader_note>/gi, '')}\n</reader_note>`
-  })
-  return `<reader_notes>\nNotes the reader keeps about this part of the book (their own words, unless written_by="claude": you wrote those at their request):\n${items.join('\n')}\n</reader_notes>`
+  return `<reader_notes>\nNotes the reader keeps about this part of the book (their own words, unless written_by="claude": you wrote those at their request):\n${notes.map(noteXml).join('\n')}\n</reader_notes>`
 }
 
 // --- Export ----------------------------------------------------------------------------
@@ -245,31 +257,36 @@ export function readingOrder(a: ReaderNote, b: ReaderNote): number {
   return pa - pb || ya - yb || a.createdAt - b.createdAt
 }
 
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/** "p. 5" or "pp. 5–7". */
+function where(n: ReaderNote): string {
+  const pages = [...n.anchor.pages].sort((a, b) => a - b)
+  return pages.length === 1 ? `p. ${pages[0]}` : `pp. ${pages[0]}–${pages[pages.length - 1]}`
+}
+
+/** Markdown list items with more than one line need the rest indented. */
+const indent = (s: string): string => s.split('\n').join('\n  ')
+
+/** One note in the export: where, the passage quoted, then the note (a checkbox if a to-do). */
+function noteMarkdown(n: ReaderNote): string[] {
+  const out = ['', `**${where(n)}**`]
+  if (n.anchor.kind === 'selection' && n.anchor.text) out.push('', `> ${n.anchor.text.replace(/\n/g, '\n> ')}`)
+  out.push('', n.todo ? `- [${n.done ? 'x' : ' '}] ${indent(n.text)}` : n.text)
+  return out
+}
+
 /** All of a book's notes as one Markdown document, grouped by chapter, open to-dos first. */
 export function toMarkdown(bookId: string, title: string, now = new Date()): string {
   const notes = list(bookId).sort(readingOrder)
-  const where = (n: ReaderNote): string => {
-    const pages = [...n.anchor.pages].sort((a, b) => a - b)
-    return pages.length === 1 ? `p. ${pages[0]}` : `pp. ${pages[0]}–${pages[pages.length - 1]}`
-  }
-  // Markdown list items with more than one line need the rest indented.
-  const indent = (s: string): string => s.split('\n').join('\n  ')
   const open = notes.filter((n) => n.todo && !n.done)
-
-  const out = [`# Notes: ${title}`, '', `_Exported from ReadBuddy on ${now.toISOString().slice(0, 10)}. ${notes.length} note${notes.length === 1 ? '' : 's'}, ${open.length} open to-do${open.length === 1 ? '' : 's'}._`]
-  if (open.length) {
-    out.push('', '## Open to-dos', '')
-    for (const n of open) out.push(`- [ ] ${indent(n.text)} (${where(n)})`)
-  }
+  const out = [`# Notes: ${title}`, '', `_Exported from ReadBuddy on ${now.toISOString().slice(0, 10)}. ${plural(notes.length, 'note')}, ${plural(open.length, 'open to-do')}._`]
+  if (open.length) out.push('', '## Open to-dos', '', ...open.map((n) => `- [ ] ${indent(n.text)} (${where(n)})`))
   let chapter: string | undefined | null = null
   for (const n of notes) {
-    if (n.chapter !== chapter) {
-      chapter = n.chapter
-      out.push('', `## ${chapter ?? 'Notes'}`)
-    }
-    out.push('', `**${where(n)}**`)
-    if (n.anchor.kind === 'selection' && n.anchor.text) out.push('', `> ${n.anchor.text.replace(/\n/g, '\n> ')}`)
-    out.push('', n.todo ? `- [${n.done ? 'x' : ' '}] ${indent(n.text)}` : n.text)
+    if (n.chapter !== chapter) out.push('', `## ${n.chapter ?? 'Notes'}`)
+    chapter = n.chapter
+    out.push(...noteMarkdown(n))
   }
   return out.join('\n') + '\n'
 }

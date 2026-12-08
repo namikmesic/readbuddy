@@ -24,8 +24,9 @@
 // grouped by anchor like any other exchange, so they land in the same note.
 
 import type Anthropic from '@anthropic-ai/sdk'
+import type { DatabaseSync } from 'node:sqlite'
 import type { Anchor } from '../shared/api'
-import { getDb } from './db'
+import { getDb, inTransaction } from './db'
 
 /** Compact when a request's prompt grows past this many tokens. */
 export const COMPACT_AT_TOKENS = Number(process.env['READBUDDY_COMPACT_AT']) || 100_000
@@ -235,29 +236,44 @@ export function selectForManual(bookId: string, keep: Keep): Exchange[] {
   return select(bookId, (main) => Math.min(1, main.length), keep)
 }
 
+/** Exchanges about one place in the book, and that place's note so far. */
+interface Group {
+  kind: 'passage' | 'pages'
+  anchor: Anchor
+  exchanges: Exchange[]
+  existing?: NoteRow
+}
+
+/** Keeps the summarizer's input well-formed: text can't open or close our tags. */
+const esc = (s: string): string => s.replace(/</g, '‹').replace(/>/g, '›')
+
+function exchangeXml(e: Exchange): string {
+  const q = e.question.action ? `${e.question.text} [quick action: ${e.question.action}]` : e.question.text
+  // Follow-ups from a side thread: the reader dug deeper into an earlier answer.
+  const lines = [`<exchange${e.threadId !== null ? ' kind="follow-up"' : ''}>\n<question>${esc(q)}</question>`]
+  for (const a of e.answers) if (a.text.trim()) lines.push(`<answer>\n${esc(a.text)}\n</answer>`)
+  lines.push('</exchange>')
+  return lines.join('\n')
+}
+
+function groupXml(key: string, g: Group): string {
+  const pages = [...new Set(g.anchor.pages)].sort((a, b) => a - b).join(', ')
+  const lines = [`<group key="${key}" kind="${g.kind}" pages="${pages}">`]
+  if (g.kind === 'passage' && g.anchor.text) lines.push(`<passage>${esc(g.anchor.text)}</passage>`)
+  lines.push(g.existing ? `<existing_note>\n${esc(g.existing.note)}\n</existing_note>` : '<existing_note>(none)</existing_note>')
+  lines.push(...g.exchanges.map(exchangeXml), '</group>')
+  return lines.join('\n')
+}
+
 /** The summarizer's input: each group's place, existing note, and exchanges.
  *  Questions as typed, never `content` (which holds injected pages and memory). */
-function summarizerPrompt(title: string, summary: string | null, groups: Map<string, { kind: string; anchor: Anchor; exchanges: Exchange[]; existing?: NoteRow }>): string {
-  const esc = (s: string): string => s.replace(/</g, '‹').replace(/>/g, '›')
-  const parts = [`<book title="${esc(title)}">`]
-  parts.push(summary ? `<conversation_summary>\n${esc(summary)}\n</conversation_summary>` : '<conversation_summary>(none yet)</conversation_summary>')
-  for (const [key, g] of groups) {
-    const pages = [...new Set(g.anchor.pages)].sort((a, b) => a - b).join(', ')
-    const lines = [`<group key="${key}" kind="${g.kind}" pages="${pages}">`]
-    if (g.kind === 'passage' && g.anchor.text) lines.push(`<passage>${esc(g.anchor.text)}</passage>`)
-    lines.push(g.existing ? `<existing_note>\n${esc(g.existing.note)}\n</existing_note>` : '<existing_note>(none)</existing_note>')
-    for (const e of g.exchanges) {
-      const q = e.question.action ? `${e.question.text} [quick action: ${e.question.action}]` : e.question.text
-      // Follow-ups from a side thread: the reader dug deeper into an earlier answer.
-      lines.push(`<exchange${e.threadId !== null ? ' kind="follow-up"' : ''}>\n<question>${esc(q)}</question>`)
-      for (const a of e.answers) if (a.text.trim()) lines.push(`<answer>\n${esc(a.text)}\n</answer>`)
-      lines.push('</exchange>')
-    }
-    lines.push('</group>')
-    parts.push(lines.join('\n'))
-  }
-  parts.push('</book>')
-  return parts.join('\n\n')
+function summarizerPrompt(title: string, summary: string | null, groups: Map<string, Group>): string {
+  return [
+    `<book title="${esc(title)}">`,
+    summary ? `<conversation_summary>\n${esc(summary)}\n</conversation_summary>` : '<conversation_summary>(none yet)</conversation_summary>',
+    ...[...groups].map(([key, g]) => groupXml(key, g)),
+    '</book>'
+  ].join('\n\n')
 }
 
 const OUTPUT_SCHEMA = {
@@ -278,46 +294,38 @@ const OUTPUT_SCHEMA = {
   }
 }
 
-/** Compact `exchanges` into notes with `model`. Returns how many notes were written. */
-export async function compactExchanges(
+const turnIdsOf = (list: Exchange[]): number[] => list.flatMap((e) => [e.question.id, ...e.answers.map((a) => a.id)])
+
+/** Group exchanges by their place (anchor key), each with that place's existing note. */
+function groupByPlace(db: DatabaseSync, bookId: string, exchanges: Exchange[]): Map<string, Group> {
+  const existingNote = db.prepare('SELECT * FROM notes WHERE book_id = ? AND key = ?')
+  const groups = new Map<string, Group>()
+  for (const e of exchanges) {
+    const { key, kind } = anchorKey(e.anchor)
+    let group = groups.get(key)
+    if (!group) {
+      const existing = existingNote.get(bookId, key) as unknown as NoteRow | undefined
+      group = { kind, anchor: e.anchor, exchanges: [], ...(existing ? { existing } : {}) }
+      groups.set(key, group)
+    }
+    group.exchanges.push(e)
+  }
+  return groups
+}
+
+/** One Claude call: a note per group and the updated running summary. Throws unless
+ *  every group came back with a note (then nothing changes; try again later). */
+async function summarize(
   client: Anthropic,
   model: string,
-  bookId: string,
-  title: string,
-  exchanges: Exchange[]
-): Promise<number> {
-  if (!exchanges.length) return 0
-  const db = getDb()
-  const retire = db.prepare('UPDATE turns SET in_window = 0 WHERE book_id = ? AND id = ?')
-  const turnIdsOf = (list: Exchange[]): number[] => list.flatMap((e) => [e.question.id, ...e.answers.map((a) => a.id)])
-  const failed = turnIdsOf(exchanges.filter((e) => !answered(e)))
-
-  // Nothing answered: just let the failed questions go, no notes to write.
-  const useful = exchanges.filter(answered)
-  if (!useful.length) {
-    db.exec('BEGIN')
-    for (const id of failed) retire.run(bookId, id)
-    db.exec('COMMIT')
-    return 0
-  }
-
-  // Group by anchor, with each anchor's existing note.
-  const groups = new Map<string, { kind: 'passage' | 'pages'; anchor: Anchor; exchanges: Exchange[]; existing?: NoteRow }>()
-  for (const e of useful) {
-    const { key, kind } = anchorKey(e.anchor)
-    if (!groups.has(key)) {
-      const existing = db.prepare('SELECT * FROM notes WHERE book_id = ? AND key = ?').get(bookId, key) as unknown as NoteRow | undefined
-      groups.set(key, { kind, anchor: e.anchor, exchanges: [], ...(existing ? { existing } : {}) })
-    }
-    groups.get(key)!.exchanges.push(e)
-  }
-  const state = db.prepare('SELECT summary FROM session_state WHERE book_id = ?').get(bookId) as { summary: string } | undefined
-
+  prompt: string,
+  keys: Iterable<string>
+): Promise<{ notes: Map<string, string>; summary: string }> {
   const response = await client.beta.messages.create({
     model,
     max_tokens: 16000,
     system: SUMMARIZER_SYSTEM,
-    messages: [{ role: 'user', content: summarizerPrompt(title, state?.summary ?? null, groups) }],
+    messages: [{ role: 'user', content: prompt }],
     thinking: { type: 'adaptive' },
     output_config: { effort: 'medium', format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
     betas: ['server-side-fallback-2026-07-01'],
@@ -327,47 +335,67 @@ export async function compactExchanges(
   if (response.stop_reason === 'max_tokens') throw new Error('The notes were cut off (too long).')
   const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
   const result = JSON.parse(text) as { notes: { key: string; note: string }[]; summary: string }
+  const notes = new Map(result.notes.map((n) => [n.key, n.note.trim()]))
+  for (const key of keys) if (!notes.get(key)) throw new Error(`No note came back for ${key}.`)
+  return { notes, summary: result.summary.trim() }
+}
 
-  // Every group must come back with a note; otherwise nothing changes (try again later).
-  const byKey = new Map(result.notes.map((n) => [n.key, n.note.trim()]))
-  for (const key of groups.keys()) if (!byKey.get(key)) throw new Error(`No note came back for ${key}.`)
-
-  const now = Date.now()
-  const upsert = db.prepare(
+/** Write a group's merged note: its pages and source turns grow, its text is replaced. */
+function saveNote(db: DatabaseSync, bookId: string, key: string, g: Group, note: string, now: number): void {
+  const old = <T>(json: string | undefined): T[] => (json ? (JSON.parse(json) as T[]) : [])
+  const sources = [...old<number>(g.existing?.source_turns), ...turnIdsOf(g.exchanges)]
+  const pages = [...new Set([...old<number>(g.existing?.pages), ...g.anchor.pages])].sort((a, b) => a - b)
+  db.prepare(
     `INSERT INTO notes (book_id, key, kind, pages, passage, rects, note, source_turns, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (book_id, key) DO UPDATE SET
        pages = excluded.pages, note = excluded.note, source_turns = excluded.source_turns, updated_at = excluded.updated_at`
+  ).run(
+    bookId,
+    key,
+    g.kind,
+    JSON.stringify(pages),
+    g.kind === 'passage' ? (g.anchor.text ?? null) : null,
+    g.anchor.rects ? JSON.stringify(g.anchor.rects) : null,
+    note,
+    JSON.stringify(sources),
+    now
   )
-  db.exec('BEGIN')
-  try {
-    for (const id of failed) retire.run(bookId, id)
+}
+
+/** Compact `exchanges` into notes with `model`. Returns how many notes were written. */
+export async function compactExchanges(
+  client: Anthropic,
+  model: string,
+  bookId: string,
+  title: string,
+  exchanges: Exchange[]
+): Promise<number> {
+  const db = getDb()
+  const retire = db.prepare('UPDATE turns SET in_window = 0 WHERE book_id = ? AND id = ?')
+  const retireAll = (ids: number[]): void => ids.forEach((id) => retire.run(bookId, id))
+  const failed = turnIdsOf(exchanges.filter((e) => !answered(e)))
+  const useful = exchanges.filter(answered)
+  // Nothing answered: just let the failed questions go, no notes to write.
+  if (!useful.length) {
+    inTransaction(db, () => retireAll(failed))
+    return 0
+  }
+
+  const groups = groupByPlace(db, bookId, useful)
+  const { notes, summary } = await summarize(client, model, summarizerPrompt(title, sessionSummary(bookId), groups), groups.keys())
+  const now = Date.now()
+  inTransaction(db, () => {
+    retireAll(failed)
     for (const [key, g] of groups) {
-      const turnIds = turnIdsOf(g.exchanges)
-      const sources = [...(g.existing ? (JSON.parse(g.existing.source_turns) as number[]) : []), ...turnIds]
-      const pages = [...new Set([...(g.existing ? (JSON.parse(g.existing.pages) as number[]) : []), ...g.anchor.pages])].sort((a, b) => a - b)
-      upsert.run(
-        bookId,
-        key,
-        g.kind,
-        JSON.stringify(pages),
-        g.kind === 'passage' ? (g.anchor.text ?? null) : null,
-        g.anchor.rects ? JSON.stringify(g.anchor.rects) : null,
-        byKey.get(key)!,
-        JSON.stringify(sources),
-        now
-      )
-      for (const id of turnIds) retire.run(bookId, id)
+      saveNote(db, bookId, key, g, notes.get(key)!, now)
+      retireAll(turnIdsOf(g.exchanges))
     }
     db.prepare(
       `INSERT INTO session_state (book_id, summary, updated_at) VALUES (?, ?, ?)
        ON CONFLICT (book_id) DO UPDATE SET summary = excluded.summary, updated_at = excluded.updated_at`
-    ).run(bookId, result.summary.trim(), now)
-    db.exec('COMMIT')
-  } catch (err) {
-    db.exec('ROLLBACK')
-    throw err
-  }
+    ).run(bookId, summary, now)
+  })
   return groups.size
 }
 

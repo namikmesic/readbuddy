@@ -175,117 +175,136 @@ const forClaude = (n: ReaderNote): Record<string, unknown> => ({
 const state = (n: ReaderNote): { text: string; todo: boolean; done: boolean } => ({ text: n.text, todo: n.todo, done: n.done })
 const json = (v: unknown): string => JSON.stringify(v)
 
+/** The fields that are set (optional tool inputs arrive as undefined when left out). */
+const defined = <T extends object>(o: T): Partial<T> =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>
+
+/** A problem Claude can fix (no such note, nothing to change): told in plain words. */
+class ToolFailure extends Error {}
+
+const noSuchNote = (id: number): ToolFailure => new ToolFailure(`There's no note with id ${id} in this book. Use find_notes to look it up.`)
+
+// --- The tools ------------------------------------------------------------------------
+// Each validates its input (InvalidInput: doesn't match the schema; ToolFailure: valid,
+// but can't be done) and returns the outcome of a call that worked.
+
+type Handler = (ctx: ToolContext, input: Input) => ToolOutcome
+
+function findNotes(ctx: ToolContext, input: Input): ToolOutcome {
+  only(input, ['pages', 'query'])
+  const pages = input['pages']
+  if (pages !== undefined && !(Array.isArray(pages) && pages.every(isInt))) throw new InvalidInput('"pages" must be a list of integers')
+  const query = str(input, 'query', false)
+  const found = readerNotes.find(ctx.bookId, defined({ pages: pages as number[] | undefined, query: query || undefined }))
+  const shown = found.slice(0, MAX_FOUND)
+  const filters = [query ? `for “${short(query, 40)}”` : '', pages?.length ? `on ${pagesLabel(pages as number[])}` : ''].filter(Boolean).join(' ')
+  const more = found.length - shown.length
+  return {
+    content: json({ count: found.length, notes: shown.map(forClaude), ...(more > 0 ? { more } : {}) }),
+    isError: false,
+    seen: shown,
+    summary: `${filters ? `Searched your notes ${filters}` : 'Looked through all your notes'}: ${found.length === 0 ? 'none found' : `${found.length} found`}`,
+    ...(shown.length ? { detail: shown.map((n) => `${pagesLabel(n.anchor.pages)} · ${short(n.text)}`).join('\n') } : {})
+  }
+}
+
+/** Where add_note puts the note: where the reader asked, or a page Claude names. */
+function placeFor(ctx: ToolContext, place: string | undefined, page: number | undefined): { anchor: Anchor; chapter?: string } {
+  if (place === 'question') return defined({ anchor: ctx.anchor, chapter: ctx.chapter }) as { anchor: Anchor; chapter?: string }
+  if (place !== 'page') throw new InvalidInput('"place" must be "question" or "page"')
+  if (page === undefined || page < 1) throw new ToolFailure('With place "page", give a page number (1 or more).')
+  // Same page as the question: same chapter. Otherwise we don't know it here.
+  const chapter = ctx.anchor.pages.includes(page) ? ctx.chapter : undefined
+  return defined({ anchor: { kind: 'view', pages: [page] } as Anchor, chapter }) as { anchor: Anchor; chapter?: string }
+}
+
+function addNote(ctx: ToolContext, input: Input): ToolOutcome {
+  only(input, ['text', 'todo', 'place', 'page'])
+  const text = str(input, 'text', true)!.trim()
+  const todo = bool(input, 'todo', true)!
+  const place = str(input, 'place', true)
+  const page = int(input, 'page', false)
+  if (!text) throw new ToolFailure('The note needs some text.')
+  const where = placeFor(ctx, place, page)
+  const note = readerNotes.add(ctx.bookId, { ...where, text, todo }, 'claude')
+  return {
+    content: json({ added: forClaude(note) }),
+    isError: false,
+    change: { action: 'added', noteId: note.id, pages: note.anchor.pages, after: state(note) },
+    seen: [note],
+    summary: `Added a ${note.todo ? 'to-do' : 'note'} on ${pagesLabel(note.anchor.pages)}`
+  }
+}
+
+function updateNote(ctx: ToolContext, input: Input): ToolOutcome {
+  only(input, ['id', 'text', 'todo', 'done'])
+  const id = int(input, 'id', true)!
+  const fields = defined({ text: str(input, 'text', false), todo: bool(input, 'todo', false), done: bool(input, 'done', false) })
+  if (!Object.keys(fields).length) throw new ToolFailure('Nothing to change: give text, todo or done.')
+  if (fields.text !== undefined && !fields.text.trim()) throw new ToolFailure("The text can't be empty. To remove a note, use delete_note.")
+  const before = readerNotes.get(ctx.bookId, id)
+  if (!before) throw noSuchNote(id)
+  if (fields.done !== undefined && !(fields.todo ?? before.todo)) throw new ToolFailure('Only a to-do can be ticked done. Set todo: true as well to make it one.')
+  const after = readerNotes.update(ctx.bookId, id, fields, 'claude')!
+  const where = pagesLabel(after.anchor.pages)
+  if (after.text === before.text && after.todo === before.todo && after.done === before.done) {
+    // A no-op: tell Claude, show it quietly, and there's nothing to undo.
+    return {
+      content: json({ updated: forClaude(after), note: 'Nothing changed: it already looked like that.' }),
+      isError: false,
+      seen: [after],
+      summary: `The note on ${where} already looked like that`,
+      detail: short(after.text, 200)
+    }
+  }
+  return {
+    content: json({ updated: forClaude(after) }),
+    isError: false,
+    change: { action: 'updated', noteId: id, pages: after.anchor.pages, before: { ...state(before), byClaude: before.byClaude }, after: state(after) },
+    seen: [after],
+    summary: `Changed the note on ${where}`
+  }
+}
+
+function deleteNote(ctx: ToolContext, input: Input): ToolOutcome {
+  only(input, ['id'])
+  const id = int(input, 'id', true)!
+  const note = readerNotes.get(ctx.bookId, id)
+  if (!note) throw noSuchNote(id)
+  readerNotes.remove(ctx.bookId, id)
+  return {
+    content: json({ deleted: id }),
+    isError: false,
+    change: { action: 'deleted', noteId: id, pages: note.anchor.pages, before: { ...state(note), byClaude: note.byClaude } },
+    seen: [],
+    summary: `Deleted the note on ${pagesLabel(note.anchor.pages)}`
+  }
+}
+
+const HANDLERS: Record<string, Handler> = { find_notes: findNotes, add_note: addNote, update_note: updateNote, delete_note: deleteNote }
+
 /** Run one tool call. Never throws for Claude's mistakes: those come back as an
  *  error result, so Claude can correct itself. */
 export function runTool(ctx: ToolContext, name: string, raw: unknown): ToolOutcome {
   const failed = FAILED[name] ?? `Couldn't use ${name}`
   const fail = (message: string): ToolOutcome => ({ content: json({ error: message }), isError: true, seen: [], summary: failed, detail: message })
-  const malformed = (problem?: string): ToolOutcome => ({
-    content: json({ INVALID_JSON: json(raw), ...(problem ? { problem } : {}) }),
-    isError: true,
-    seen: [],
-    summary: `${failed}: the request was malformed`,
-    detail: `${problem ?? 'Not a JSON object'}. Claude was told and can try again.`
-  })
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return malformed()
-  const input = raw as Input
+  const handler = HANDLERS[name]
+  if (!handler) return fail(`Unknown tool "${name}".`)
   try {
-    switch (name) {
-      case 'find_notes': {
-        only(input, ['pages', 'query'])
-        const pages = input['pages']
-        if (pages !== undefined && !(Array.isArray(pages) && pages.every(isInt))) throw new InvalidInput('"pages" must be a list of integers')
-        const query = str(input, 'query', false)
-        const found = readerNotes.find(ctx.bookId, { ...(pages ? { pages: pages as number[] } : {}), ...(query ? { query } : {}) })
-        const shown = found.slice(0, MAX_FOUND)
-        const filters = [query ? `for “${short(query, 40)}”` : '', pages?.length ? `on ${pagesLabel(pages as number[])}` : ''].filter(Boolean).join(' ')
-        return {
-          content: json({ count: found.length, notes: shown.map(forClaude), ...(found.length > shown.length ? { more: found.length - shown.length } : {}) }),
-          isError: false,
-          seen: shown,
-          summary: `${filters ? `Searched your notes ${filters}` : 'Looked through all your notes'}: ${found.length === 0 ? 'none found' : `${found.length} found`}`,
-          ...(shown.length ? { detail: shown.map((n) => `${pagesLabel(n.anchor.pages)} · ${short(n.text)}`).join('\n') } : {})
-        }
-      }
-
-      case 'add_note': {
-        only(input, ['text', 'todo', 'place', 'page'])
-        const text = str(input, 'text', true)!.trim()
-        const todo = bool(input, 'todo', true)!
-        const place = str(input, 'place', true)
-        const page = int(input, 'page', false)
-        if (!text) return fail('The note needs some text.')
-        let anchor: Anchor
-        let chapter: string | undefined
-        if (place === 'question') {
-          anchor = ctx.anchor
-          chapter = ctx.chapter
-        } else if (place === 'page') {
-          if (page === undefined || page < 1) return fail('With place "page", give a page number (1 or more).')
-          anchor = { kind: 'view', pages: [page] }
-          // Same page as the question: same chapter. Otherwise we don't know it here.
-          chapter = ctx.anchor.pages.includes(page) ? ctx.chapter : undefined
-        } else {
-          throw new InvalidInput('"place" must be "question" or "page"')
-        }
-        const note = readerNotes.add(ctx.bookId, { anchor, text, todo, ...(chapter ? { chapter } : {}) }, 'claude')
-        return {
-          content: json({ added: forClaude(note) }),
-          isError: false,
-          change: { action: 'added', noteId: note.id, pages: note.anchor.pages, after: state(note) },
-          seen: [note],
-          summary: `Added a ${note.todo ? 'to-do' : 'note'} on ${pagesLabel(note.anchor.pages)}`
-        }
-      }
-
-      case 'update_note': {
-        only(input, ['id', 'text', 'todo', 'done'])
-        const id = int(input, 'id', true)!
-        const text = str(input, 'text', false)
-        const todo = bool(input, 'todo', false)
-        const done = bool(input, 'done', false)
-        if (text === undefined && todo === undefined && done === undefined) return fail('Nothing to change: give text, todo or done.')
-        if (text !== undefined && !text.trim()) return fail('The text can\'t be empty. To remove a note, use delete_note.')
-        const before = readerNotes.get(ctx.bookId, id)
-        if (!before) return fail(`There's no note with id ${id} in this book. Use find_notes to look it up.`)
-        if (done !== undefined && !(todo ?? before.todo)) return fail('Only a to-do can be ticked done. Set todo: true as well to make it one.')
-        const after = readerNotes.update(ctx.bookId, id, { ...(text !== undefined ? { text } : {}), ...(todo !== undefined ? { todo } : {}), ...(done !== undefined ? { done } : {}) }, 'claude')!
-        const changed = after.text !== before.text || after.todo !== before.todo || after.done !== before.done
-        return {
-          content: json({ updated: forClaude(after), ...(changed ? {} : { note: 'Nothing changed: it already looked like that.' }) }),
-          isError: false,
-          ...(changed
-            ? { change: { action: 'updated' as const, noteId: id, pages: after.anchor.pages, before: { ...state(before), byClaude: before.byClaude }, after: state(after) } }
-            : {}),
-          seen: [after],
-          summary: changed ? `Changed the note on ${pagesLabel(after.anchor.pages)}` : `The note on ${pagesLabel(after.anchor.pages)} already looked like that`,
-          ...(changed ? {} : { detail: short(after.text, 200) })
-        }
-      }
-
-      case 'delete_note': {
-        only(input, ['id'])
-        const id = int(input, 'id', true)!
-        const note = readerNotes.get(ctx.bookId, id)
-        if (!note) return fail(`There's no note with id ${id} in this book. Use find_notes to look it up.`)
-        readerNotes.remove(ctx.bookId, id)
-        return {
-          content: json({ deleted: id }),
-          isError: false,
-          change: { action: 'deleted', noteId: id, pages: note.anchor.pages, before: { ...state(note), byClaude: note.byClaude } },
-          seen: [],
-          summary: `Deleted the note on ${pagesLabel(note.anchor.pages)}`
-        }
-      }
-
-      default:
-        return fail(`Unknown tool "${name}".`)
-    }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new InvalidInput('Not a JSON object')
+    return handler(ctx, raw as Input)
   } catch (err) {
+    if (err instanceof ToolFailure) return fail(err.message)
+    if (!(err instanceof InvalidInput)) return fail(err instanceof Error ? err.message : String(err))
     // Input that doesn't match the schema: send it back as the API docs suggest, so
     // Claude sees what arrived and can retry.
-    if (err instanceof InvalidInput) return malformed(err.message)
-    return fail(err instanceof Error ? err.message : String(err))
+    return {
+      content: json({ INVALID_JSON: json(raw), problem: err.message }),
+      isError: true,
+      seen: [],
+      summary: `${failed}: the request was malformed`,
+      detail: `${err.message}. Claude was told and can try again.`
+    }
   }
 }
 

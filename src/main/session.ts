@@ -25,7 +25,7 @@ import { app } from 'electron'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Anchor, NoteChange, ToolStep, Turn } from '../shared/api'
-import { getDb } from './db'
+import { getDb, inTransaction } from './db'
 import { sessionSummary, type Recalled } from './memory'
 
 interface Row {
@@ -223,37 +223,39 @@ export function apiMessages(bookId: string, beforeId: number, threadId?: number)
   return out
 }
 
+/** " (about the passage on page 12)" / " (while viewing pages 3–4)", for the thread header. */
+function placeOf(root: Row | null): string {
+  const anchor = root?.anchor ? (JSON.parse(root.anchor) as Anchor) : null
+  if (!anchor) return ''
+  return anchor.kind === 'selection' ? ` (about the passage on ${pageRange(anchor.pages)})` : ` (while viewing ${pageRange(anchor.pages)})`
+}
+
+/** Where Claude finds its answer to the thread's question: above while that's live;
+ *  once compacted out of the main conversation, quoted here. */
+function rootAnswer(bookId: string, root: Row): string | null {
+  if (root.in_window === 1) return 'Your answer to it is in the conversation above.'
+  const answer = getDb()
+    .prepare('SELECT role, text FROM turns WHERE book_id = ? AND thread_id IS NULL AND id > ? ORDER BY id LIMIT 1')
+    .get(bookId, root.id) as { role: string; text: string } | undefined
+  if (answer?.role !== 'assistant' || !answer.text.trim()) return null
+  return `Your answer back then:\n<earlier_answer>\n${answer.text}\n</earlier_answer>`
+}
+
 /** Tells Claude which earlier exchange the thread follows up on. Built from the
  *  database rather than stored: it only changes when compaction does (the
  *  question leaves the live conversation, so its answer gets quoted here), which
  *  keeps the replayed prefix stable between compactions. */
 function threadHeader(bookId: string, threadId: number, thread: Row[]): string {
   const root = threadRoot(bookId, threadId)
-  const anchor = root?.anchor ? (JSON.parse(root.anchor) as Anchor) : null
-  const where = !anchor
-    ? ''
-    : anchor.kind === 'selection'
-      ? ` (about the passage on ${pageRange(anchor.pages)})`
-      : ` (while viewing ${pageRange(anchor.pages)})`
   const lines = [
     '<side_thread>',
     'From here on, the reader opened a side thread to follow up on one earlier exchange. This thread stays out of the main conversation; keep your answers focused on it.',
-    `Their earlier question${where}: "${root?.text ?? ''}"`
+    `Their earlier question${placeOf(root)}: "${root?.text ?? ''}"`,
+    root && rootAnswer(bookId, root),
+    thread.some((r) => r.in_window === 0) && 'Earlier messages in this thread were saved to memory notes about this place in the book.',
+    '</side_thread>'
   ]
-  if (root?.in_window === 1) {
-    lines.push('Your answer to it is in the conversation above.')
-  } else if (root) {
-    // The question was compacted out of the main conversation: quote the answer.
-    const answer = getDb()
-      .prepare('SELECT role, text FROM turns WHERE book_id = ? AND thread_id IS NULL AND id > ? ORDER BY id LIMIT 1')
-      .get(bookId, root.id) as { role: string; text: string } | undefined
-    if (answer?.role === 'assistant' && answer.text.trim()) lines.push(`Your answer back then:\n<earlier_answer>\n${answer.text}\n</earlier_answer>`)
-  }
-  if (thread.some((r) => r.in_window === 0)) {
-    lines.push('Earlier messages in this thread were saved to memory notes about this place in the book.')
-  }
-  lines.push('</side_thread>')
-  return lines.join('\n')
+  return lines.filter(Boolean).join('\n')
 }
 
 // --- One-time import of the old per-passage threads (JSON files) ---------------------
@@ -264,6 +266,23 @@ interface LegacyThread {
   messages: { role: 'user' | 'assistant'; text: string; action?: string; error?: string }[]
 }
 
+/** Store one old thread as main-conversation turns, as if asked about its passage. */
+function importThread(bookId: string, t: LegacyThread): void {
+  const anchor: Anchor = { kind: 'selection', pages: [t.anchor.page], text: t.anchor.text, rects: t.anchor.rects }
+  for (const m of t.messages) {
+    if (m.role === 'user') {
+      const content = `I selected this passage on page ${t.anchor.page}:\n<passage>\n${t.anchor.text}\n</passage>\n\n${m.text}`
+      insertTurn(bookId, { role: 'user', text: m.text, action: m.action, anchor, content, pagesSent: [] })
+      continue
+    }
+    const id = insertTurn(bookId, { role: 'assistant', text: m.text })
+    if (m.error) finishAnswer(id, m.text, m.error)
+  }
+}
+
+/** Old versions kept one JSON file of threads per book. Imported once, into a book
+ *  with no conversation yet; then renamed to *.imported. A file that can't be read
+ *  is left for another try. */
 function importLegacyThreads(bookId: string): void {
   const safe = bookId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120)
   const file = join(app.getPath('userData'), 'books', `${safe}.json`)
@@ -274,26 +293,8 @@ function importLegacyThreads(bookId: string): void {
     try {
       const data = JSON.parse(readFileSync(file, 'utf8')) as { threads?: LegacyThread[] }
       const threads = (data.threads ?? []).filter((t) => t.messages.length).sort((a, b) => a.createdAt - b.createdAt)
-      db.exec('BEGIN')
-      for (const t of threads) {
-        const anchor: Anchor = { kind: 'selection', pages: [t.anchor.page], text: t.anchor.text, rects: t.anchor.rects }
-        for (const m of t.messages) {
-          if (m.role === 'user') {
-            const content = `I selected this passage on page ${t.anchor.page}:\n<passage>\n${t.anchor.text}\n</passage>\n\n${m.text}`
-            insertTurn(bookId, { role: 'user', text: m.text, action: m.action, anchor, content, pagesSent: [] })
-          } else {
-            const id = insertTurn(bookId, { role: 'assistant', text: m.text })
-            if (m.error) finishAnswer(id, m.text, m.error)
-          }
-        }
-      }
-      db.exec('COMMIT')
+      inTransaction(db, () => threads.forEach((t) => importThread(bookId, t)))
     } catch {
-      try {
-        db.exec('ROLLBACK')
-      } catch {
-        // nothing to roll back
-      }
       return // leave the file for another try
     }
   }
