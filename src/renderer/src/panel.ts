@@ -4,21 +4,30 @@
 // left edge; double-click it to reset). What's inside each tab belongs to AiChat
 // and NotesPanel, which call show()/hide() and get told through onChange.
 
-type PanelTab = 'chat' | 'notes'
+import { $ } from './dom'
 
-const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
+type PanelTab = 'chat' | 'notes'
 
 export class SidePanel {
   private readonly el = $<HTMLElement>('ai-panel')
   private readonly views: Record<PanelTab, HTMLElement> = { chat: $('chat-view'), notes: $('notes-view') }
   private current: PanelTab = 'chat'
-  /** Listeners: main.ts (toolbar state, room for the panel) and the tabs' contents. */
+  /** Listeners: the toolbar buttons, room for the panel, and the tabs' contents. */
   private readonly listeners: ((open: boolean, tab: PanelTab) => void)[] = []
 
   constructor() {
     $('panel-tabs').addEventListener('click', (e) => {
       const tab = (e.target as HTMLElement).closest<HTMLElement>('[data-tab]')?.dataset.tab as PanelTab | undefined
       if (tab) this.show(tab)
+    })
+    // The toolbar buttons show which tab is open. (The chat's button opens the chat
+    // itself: AiChat.setOpen also scrolls to the latest answer.)
+    const toolbar: Record<PanelTab, HTMLElement> = { chat: $('ai-toggle'), notes: $('notes-toggle') }
+    toolbar.notes.addEventListener('click', () => this.toggle('notes'))
+    this.onChange((open, current) => {
+      // The book makes room for the panel; "fit width" re-fits through the zoom ResizeObserver.
+      document.body.classList.toggle('ai-open', open)
+      for (const [tab, button] of Object.entries(toolbar)) button.setAttribute('aria-pressed', String(open && tab === current))
     })
     this.setUpResize()
   }

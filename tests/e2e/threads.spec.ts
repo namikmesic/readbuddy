@@ -98,6 +98,8 @@ test('a thread stays on its root passage; other passages go to the main conversa
   expect(fq).toContain("I'm now looking at")
   expect(fq).toContain('<page number="3">')
   await win.evaluate(() => (document.getElementById('viewerContainer')!.scrollTop = 0))
+  // Wait for the scroll to land: a drag over text that's still moving selects something else.
+  await expect(win.locator('.page[data-page-number="1"] .textLayer span', { hasText: KERNEL }).first()).toBeInViewport({ ratio: 1 })
 
   // The same passage stays in the thread; another one goes to main, keeping the draft.
   await selectText(win, KERNEL)

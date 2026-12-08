@@ -15,8 +15,8 @@ import type { BookText } from '../ai/bookText'
 import type { HighlightLayer } from '../ai/highlights'
 import { icon } from '../icons'
 import type { SidePanel } from '../panel'
+import { $, onPick } from '../dom'
 
-const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
 
 const pageLabel = (pages: number[]): string => {
   const sorted = [...new Set(pages)].sort((a, b) => a - b)
@@ -30,12 +30,11 @@ const readingOrder = (a: ReaderNote, b: ReaderNote): number =>
   (a.anchor.rects?.[0]?.y ?? -1) - (b.anchor.rects?.[0]?.y ?? -1) ||
   a.createdAt - b.createdAt
 
-interface NotesHost {
+/** What the notes need from the book view. */
+interface NotesBook {
   /** Scroll the book so a content-coordinate y is in view. */
   scrollToContentY(y: number): void
   goToPage(page: number): void
-  /** Ask Claude about this place (switches to the chat). */
-  askAbout(anchor: Anchor): void
 }
 
 /** The note being written or edited. The text lives here, so a redraw doesn't lose it. */
@@ -60,15 +59,15 @@ export class NotesPanel {
 
   constructor(
     private readonly highlights: HighlightLayer,
-    private readonly host: NotesHost,
+    private readonly book: NotesBook,
+    /** Ask Claude about this place (switches to the chat). */
+    private readonly askAbout: (anchor: Anchor) => void,
     private readonly side: SidePanel
   ) {
-    $('notes-filter').addEventListener('click', (e) => {
-      const value = (e.target as HTMLElement).closest('button')?.dataset.value
-      if (value === 'all' || value === 'todo') {
-        this.filter = value
-        this.render()
-      }
+    onPick('notes-filter', (value) => {
+      if (value !== 'all' && value !== 'todo') return
+      this.filter = value
+      this.render()
     })
     $('notes-export').addEventListener('click', () => void this.exportNow())
   }
@@ -282,7 +281,7 @@ export class NotesPanel {
     spacer.className = 'spacer'
     head.append(
       spacer,
-      this.iconButton('sparkles', 'Ask Claude about this place', () => this.host.askAbout(note.anchor)),
+      this.iconButton('sparkles', 'Ask Claude about this place', () => this.askAbout(note.anchor)),
       this.iconButton('edit', 'Edit', () => {
         this.editing = { kind: 'edit', id: note.id, text: note.text, todo: note.todo }
         this.render()
@@ -410,7 +409,7 @@ export class NotesPanel {
     this.active = note.id
     this.render()
     const y = note.anchor.rects?.length ? this.highlights.topOf(note.anchor.rects) : null
-    if (y !== null) this.host.scrollToContentY(y)
-    else this.host.goToPage(Math.min(...note.anchor.pages))
+    if (y !== null) this.book.scrollToContentY(y)
+    else this.book.goToPage(Math.min(...note.anchor.pages))
   }
 }

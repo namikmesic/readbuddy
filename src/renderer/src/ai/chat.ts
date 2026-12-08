@@ -31,7 +31,7 @@
 // notes (tools in src/main/noteTools.ts). Every call shows up in the answer, where it
 // happened: searches, no-ops and errors as a quiet one-line row (click for details),
 // changes as a card with Undo. A call shows as "running" as soon as Claude starts
-// writing it. The Notes tab is told to reload (ChatHost.notesChanged).
+// writing it. The Notes tab is told to reload (ChatNotes.refresh).
 
 import type { AiEvent, Anchor, NoteChange, ToolStep, Turn } from '../../../shared/api'
 import { icon } from '../icons'
@@ -39,8 +39,8 @@ import type { SidePanel } from '../panel'
 import type { BookText } from './bookText'
 import type { HighlightLayer } from './highlights'
 import { renderMarkdown } from './markdown'
+import { $ } from '../dom'
 
-const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
 
 /** Same passage (or same pages), ignoring how the anchor object was built. */
 const samePlace = (a: Anchor, b: Anchor | undefined): boolean =>
@@ -56,17 +56,24 @@ const pageLabel = (pages: number[]): string => {
   return contiguous ? `pp. ${sorted[0]}–${sorted[sorted.length - 1]}` : `pp. ${sorted.join(', ')}`
 }
 
-interface ChatHost {
+/** What the chat needs from the book view. */
+interface ChatBook {
   /** Pages currently on screen. */
   visiblePages(): number[]
   /** Scroll the book so a content-coordinate y is in view. */
   scrollToContentY(y: number): void
   /** Show a page (for questions asked about the view). */
   goToPage(page: number): void
-  /** Show one of the reader's notes in the Notes tab. */
-  showNote(id: number): void
+  /** The book scrolled (at most once per frame). */
+  onScroll(listener: () => void): void
+}
+
+/** What the chat needs from the Notes tab. */
+interface ChatNotes {
+  /** Show one of the reader's notes. */
+  show(id: number): void
   /** Claude changed the book's notes (or one of its changes was undone): reload them. */
-  notesChanged(bookId: string): void
+  refresh(bookId: string): Promise<void>
 }
 
 export class AiChat {
@@ -109,10 +116,14 @@ export class AiChat {
 
   constructor(
     private readonly highlights: HighlightLayer,
-    private readonly host: ChatHost,
+    private readonly book: ChatBook,
+    private readonly notes: ChatNotes,
     private readonly side: SidePanel
   ) {
     window.readbuddy.ai.onEvent((e) => this.onEvent(e))
+    // The "Viewing pp. …" line follows scrolling.
+    book.onScroll(() => this.refreshContext())
+    $('ai-toggle').addEventListener('click', () => this.setOpen(!this.isOpen))
     // Switching to this tab: the context line may be stale (the view moved meanwhile).
     side.onChange((open, tab) => {
       if (open && tab === 'chat') {
@@ -236,7 +247,7 @@ export class AiChat {
   private currentAnchor(): Anchor {
     const root = this.thread !== null ? this.rootOf(this.thread) : undefined
     if (root?.anchor) return root.anchor
-    const pages = this.host.visiblePages()
+    const pages = this.book.visiblePages()
     // The passage from the last answer only stays while it's still on screen.
     if (this.pending && this.pendingKept && pages.length && !this.pending.pages.some((p) => pages.includes(p))) {
       this.pending = null
@@ -299,7 +310,7 @@ export class AiChat {
 
   /** Pages on screen that aren't part of `anchor` (in a thread: where the reader read on to). */
   private pagesBeyond(anchor: Anchor): number[] {
-    return this.host.visiblePages().filter((p) => !anchor.pages.includes(p))
+    return this.book.visiblePages().filter((p) => !anchor.pages.includes(p))
   }
 
   /** Bring a question into view in the chat (e.g. after clicking its highlight),
@@ -455,7 +466,7 @@ export class AiChat {
     if (e.type === 'steps') {
       // Can arrive for another book's answer still running in the background: its
       // notes changed all the same, but only this book's chat shows the steps.
-      if (e.notesChanged) this.host.notesChanged(e.bookId)
+      if (e.notesChanged) void this.notes.refresh(e.bookId)
       if (e.bookId !== this.bookId) return
       const turn = this.turns.find((t) => t.id === e.turnId)
       if (!turn) return
@@ -621,7 +632,7 @@ export class AiChat {
         chip.className = 'notes-chip'
         chip.textContent = `your notes · ${notes.length}`
         chip.title = `Claude was shown ${notes.length === 1 ? 'your note' : `${notes.length} of your notes`} from around here. Click to see ${notes.length === 1 ? 'it' : 'the first'}.`
-        chip.addEventListener('click', () => this.host.showNote(notes[0]))
+        chip.addEventListener('click', () => this.notes.show(notes[0]))
         meta.append(chip)
       }
       if (turn.anchor && !hidePlace) meta.append(this.anchorChip(turn))
@@ -670,13 +681,13 @@ export class AiChat {
         this.active = turn.id
         this.render()
         const y = a.rects ? this.highlights.topOf(a.rects) : null
-        if (y !== null) this.host.scrollToContentY(y)
-        else this.host.goToPage(a.pages[0])
+        if (y !== null) this.book.scrollToContentY(y)
+        else this.book.goToPage(a.pages[0])
       })
     } else {
       chip.textContent = pageLabel(a.pages)
       chip.title = 'Asked while viewing these pages'
-      chip.addEventListener('click', () => this.host.goToPage(a.pages[0]))
+      chip.addEventListener('click', () => this.book.goToPage(a.pages[0]))
     }
     return chip
   }
@@ -798,7 +809,7 @@ export class AiChat {
     place.title = 'Show the note'
     // A deleted note (still deleted) has nothing to show.
     place.disabled = c.action === 'deleted' ? !c.undone : c.action === 'added' && Boolean(c.undone)
-    place.addEventListener('click', () => this.host.showNote(c.noteId))
+    place.addEventListener('click', () => this.notes.show(c.noteId))
     head.append(place)
     const spacer = document.createElement('span')
     spacer.className = 'spacer'
@@ -847,7 +858,7 @@ export class AiChat {
     const changes = [...(turn.noteChanges ?? [])]
     changes[index] = { ...changes[index], undone: true }
     turn.noteChanges = changes
-    this.host.notesChanged(bookId)
+    void this.notes.refresh(bookId)
     this.render()
   }
 
