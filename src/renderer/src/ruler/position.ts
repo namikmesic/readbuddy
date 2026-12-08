@@ -1,5 +1,5 @@
 // Where the ruler is, in the text: pure logic over lines and units, no DOM.
-// (ruler.ts turns these positions into pixels and motion.)
+// (cursor.ts moves through them; placement.ts and ruler.ts turn them into pixels.)
 
 import type { PageLines } from './lines'
 import type { Unit } from './units'
@@ -8,6 +8,14 @@ import type { Unit } from './units'
 export interface Cursor {
   page: number
   unit: number
+}
+
+/** A saved reading position: a line, and where on it (sentences can start mid-line).
+ *  Unlike a Cursor, it survives switching the step mode (`findUnit` maps it back). */
+export interface RulerPosition {
+  page: number // 1-based
+  index: number // line index within the page, in reading order
+  x?: number
 }
 
 /** The unit that contains line `line` at horizontal position `x` (any x if not given). */

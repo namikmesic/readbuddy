@@ -29,7 +29,7 @@ export class Placement {
   ) {}
 
   /** The unit under a cursor, if its page is loaded. */
-  unitAt(cur: Cursor): Unit | undefined {
+  private unitAt(cur: Cursor): Unit | undefined {
     return this.text.unitsSync(cur.page)?.[cur.unit]
   }
 

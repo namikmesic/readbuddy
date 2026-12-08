@@ -3,7 +3,8 @@
 // Fine for preferences and "where was I" per book. The AI conversation and memory
 // live in SQLite in the main process (src/main/db.ts).
 
-import { DEFAULT_RULER, type RulerPosition, type RulerSettings } from './ruler/ruler'
+import type { RulerPosition } from './ruler/position'
+import { DEFAULT_RULER, type RulerSettings } from './ruler/ruler'
 
 interface BookState {
   page: number
