@@ -1,8 +1,10 @@
+import type { ElectronApplication, Page } from '@playwright/test'
+import type { MessagesBody, FakeAnthropic } from './fakeAnthropic'
 import { expect, test } from './fixtures'
 import { KERNEL, lastText, menuCommand, messageTexts, selectText, send, waitForAnswers } from './helpers'
 
-test('side threads: kept out of the main conversation, cache-friendly, compacted with their root', async ({ launch, fake }) => {
-  let { app, win, errors, close } = await launch()
+/** Two main questions, then two follow-ups in Q1's thread. Returns the first thread request. */
+async function askInAThread(win: Page, fake: FakeAnthropic): Promise<MessagesBody> {
   await selectText(win, KERNEL)
   await win.click('#ask-popover button[data-action="ask"]')
   await send(win, 'Q1 what does the kernel do?')
@@ -30,11 +32,15 @@ test('side threads: kept out of the main conversation, cache-friendly, compacted
   expect(msgs[hdr + 1]).toContain('<passage>')
   await send(win, 'T2 another follow-up')
   await waitForAnswers(win, 3)
+  // The second follow-up's request starts with the first one's, byte for byte (cache).
   const r2 = fake.asks()[before + 1]!
   expect(JSON.stringify(r2.messages.slice(0, r.messages.length))).toBe(JSON.stringify(r.messages))
   await expect(win.locator('#chat-messages .turn.user:not(.thread-root)')).toHaveCount(2)
+  return r
+}
 
-  // Esc goes back; the main conversation never sees the thread.
+/** Esc goes back; the main conversation never sees the thread. */
+async function mainNeverSeesThread(win: Page, fake: FakeAnthropic, thread: MessagesBody): Promise<void> {
   await win.focus('#chat-input')
   await win.keyboard.press('Escape')
   await expect(win.locator('#thread-bar')).toBeHidden()
@@ -45,15 +51,21 @@ test('side threads: kept out of the main conversation, cache-friendly, compacted
   await waitForAnswers(win, 3)
   const m3 = messageTexts(fake.asks()[b3]!)
   expect(m3.some((m) => m.includes('<side_thread>') || m.includes('T1 follow-up'))).toBe(false)
-  expect(JSON.stringify(fake.asks()[b3]!.messages.slice(0, 4))).toBe(JSON.stringify(r.messages.slice(0, 4)))
+  expect(JSON.stringify(fake.asks()[b3]!.messages.slice(0, 4))).toBe(JSON.stringify(thread.messages.slice(0, 4)))
+}
 
-  // Compacting keeps Q3; Q1, Q2 and Q1's thread go to memory, the thread grouped with its root.
+/** Compacting keeps Q3; Q1, Q2 and Q1's thread go to memory, the thread grouped with its root. */
+async function compactWithRoot(app: ElectronApplication, win: Page, fake: FakeAnthropic): Promise<void> {
   await menuCommand(app, 'ai-compact')
   await expect.poll(() => fake.summaries().length).toBe(1)
   await expect(win.locator('.memory-divider')).not.toHaveCount(0)
   const sp = lastText(fake.summaries()[0]!)
   expect(sp.match(/kind="follow-up"/g)).toHaveLength(2)
   expect(sp).toMatch(/<group key="passage:1:[^"]+"[^>]*>[\s\S]*Q1 what[\s\S]*T1 follow-up[\s\S]*T2 another[\s\S]*?<\/group>/)
+}
+
+/** A follow-up in a compacted thread: the header points at memory, the old follow-ups are gone. */
+async function followUpAfterCompaction(win: Page, fake: FakeAnthropic): Promise<void> {
   await win.locator('.thread-link').first().click()
   await expect(win.locator('#chat-messages .turn.user.compacted:not(.thread-root)')).toHaveCount(2)
   const b4 = fake.asks().length
@@ -67,12 +79,22 @@ test('side threads: kept out of the main conversation, cache-friendly, compacted
   expect(m4.at(-1)).toContain('<page number="1">')
   expect(m4.some((m) => m.includes('T1 follow-up'))).toBe(false)
   await waitForAnswers(win, 4)
+}
+
+test('side threads: kept out of the main conversation, cache-friendly, compacted with their root', async ({ launch, fake }) => {
+  const { app, win, errors, close } = await launch()
+  const thread = await test.step('follow-ups in a thread', () => askInAThread(win, fake))
+  await test.step('the main conversation never sees the thread', () => mainNeverSeesThread(win, fake, thread))
+  await test.step('compaction groups the thread with its root', () => compactWithRoot(app, win, fake))
+  await test.step('a follow-up after compaction', () => followUpAfterCompaction(win, fake))
   expect(errors).toEqual([])
   await close()
 
-  ;({ win } = await launch())
-  await win.keyboard.press('Control+j')
-  await expect(win.locator('.thread-link').first()).toContainText('3 follow-ups')
+  await test.step('the thread survives a restart', async () => {
+    const { win } = await launch()
+    await win.keyboard.press('Control+j')
+    await expect(win.locator('.thread-link').first()).toContainText('3 follow-ups')
+  })
 })
 
 test('a thread stays on its root passage; other passages go to the main conversation', async ({ launch, fake, userData }) => {

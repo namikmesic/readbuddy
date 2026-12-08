@@ -21,13 +21,24 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 // Data files copied by electron.vite.config.ts. Directory URLs must end with "/".
 const assetUrl = (dir: string): string => new URL(`pdfjs/${dir}/`, window.location.href).href
 
-/** PDF.js's viewer, and the EventBus its parts talk through ("page changed", "scale changed", …). */
-export function createViewer(container: HTMLDivElement, viewerEl: HTMLDivElement): { viewer: PDFViewer; eventBus: EventBus; links: PDFLinkService } {
+/** The PDF.js viewer, built on the page's #viewerContainer (scrolls) and #viewer (holds the pages). */
+interface PdfViewer {
+  container: HTMLDivElement
+  viewerEl: HTMLDivElement
+  viewer: PDFViewer
+  /** What PDF.js's parts talk through ("page changed", "scale changed", …). */
+  eventBus: EventBus
+  links: PDFLinkService
+}
+
+export function createViewer(): PdfViewer {
+  const container = $<HTMLDivElement>('viewerContainer')
+  const viewerEl = $<HTMLDivElement>('viewer')
   const eventBus = new EventBus()
   const links = new PDFLinkService({ eventBus, externalLinkTarget: LinkTarget.BLANK })
   const viewer = new PDFViewer({ container, viewer: viewerEl, eventBus, linkService: links })
   links.setViewer(viewer)
-  return { viewer, eventBus, links }
+  return { container, viewerEl, viewer, eventBus, links }
 }
 
 /** Title from the PDF's /Info dictionary, when it has a meaningful one. */
@@ -55,11 +66,13 @@ export class BookView {
   private restoring = false
   private readonly pageInput = $<HTMLInputElement>('page-number')
 
+  private readonly container: HTMLElement
+
   constructor(
-    private readonly container: HTMLElement,
-    private readonly pdf: ReturnType<typeof createViewer>,
+    private readonly pdf: PdfViewer,
     private readonly parts: BookViewParts
   ) {
+    this.container = pdf.container
     const { eventBus } = pdf
     eventBus.on('pagesinit', () => this.restoreLayout())
     eventBus.on('pagesloaded', () => this.restorePosition())

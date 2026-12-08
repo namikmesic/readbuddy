@@ -40,7 +40,7 @@ function column(x: number, y: number, n: number, words = 'word word word word wo
   return Array.from({ length: n }, (_, i) => ({ str: `${words} ${i}`, x, y: y + i * 14, width }))
 }
 
-describe('extractLines', () => {
+describe('extractLines: fragments to lines', () => {
   it('rebuilds lines from one fragment per word, in reading order', () => {
     const frags = ['Hello', 'there,', 'reader.'].map((str, i) => ({ str, x: 50 + i * 40, y: 100, width: 30 }))
     frags.push({ str: 'Second line', x: 50, y: 114, width: 80 })
@@ -78,6 +78,9 @@ describe('extractLines', () => {
     expect(texts(lines)).toEqual(['A sentence with a footnote. 1'])
   })
 
+})
+
+describe('extractLines: columns and reading order', () => {
   it('reads two columns one after the other, with a full-width title first', () => {
     const frags = [
       { str: 'A Title Across Both Columns Of The Page', x: 100, y: 60, width: 400, size: 14 },
@@ -100,6 +103,9 @@ describe('extractLines', () => {
     expect(lines.map((l) => l.text.split(' ')[0])).toEqual([...Array(8).fill('one'), ...Array(8).fill('two'), ...Array(8).fill('three')])
   })
 
+})
+
+describe('extractLines: paragraph starts', () => {
   it('marks paragraph starts: indent, short previous line, big gap, font change', () => {
     const frags: Frag[] = [
       { str: 'First paragraph starts here and runs on', x: 50, y: 100, width: 300 },
@@ -127,6 +133,9 @@ describe('extractLines', () => {
     expect(lines.map((l) => l.paraStart)).toEqual([true, true, false, false, false])
   })
 
+})
+
+describe('extractLines: column extents and odd input', () => {
   it('lets a heading sticking out of the column widen only itself', () => {
     const frags: Frag[] = [{ str: 'Outdented', x: 20, y: 86, width: 60 }, ...column(50, 100, 5, 'body', 300)]
     const { lines } = extractLines(content(frags), vp)

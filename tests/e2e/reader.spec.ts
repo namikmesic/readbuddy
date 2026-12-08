@@ -19,8 +19,8 @@ const saved = (win: Page): Promise<Saved | null> =>
 const rulerIndex = async (win: Page): Promise<number | undefined> => (await saved(win))?.ruler?.index
 const rulerPage = async (win: Page): Promise<number | undefined> => (await saved(win))?.ruler?.page
 
-test('reading ruler: keys, step modes, settings, Alt+click, asking about it, restore', async ({ launch }) => {
-  let { win, errors, close } = await launch()
+/** R turns the ruler on; j/k and arrows step lines; Shift+arrows and [ ] jump paragraphs. */
+async function stepLinesAndParagraphs(win: Page): Promise<void> {
   await win.click('#title')
   await win.keyboard.press('r')
   await expect(win.locator('#ruler-toggle')).toHaveAttribute('aria-pressed', 'true')
@@ -46,8 +46,10 @@ test('reading ruler: keys, step modes, settings, Alt+click, asking about it, res
   await expect.poll(() => rulerIndex(win)).toBe(para1)
   await win.keyboard.press('Shift+ArrowUp')
   await expect.poll(() => rulerIndex(win)).toBe(start)
+}
 
-  // Sentence and paragraph steps (keys and the panel).
+/** Sentence and paragraph steps by key, then the settings panel and its reset. */
+async function stepModesAndSettings(win: Page): Promise<void> {
   await win.keyboard.press('2')
   await win.keyboard.press('j')
   await win.keyboard.press('3')
@@ -67,14 +69,15 @@ test('reading ruler: keys, step modes, settings, Alt+click, asking about it, res
   await expect(win.locator('#ruler-step button[data-value="sentence"]')).toHaveAttribute('aria-pressed', 'true')
   await win.keyboard.press('Escape')
   await expect(win.locator('#ruler-panel')).toBeHidden()
+}
 
-  // Many steps cross onto the next page.
+/** Many steps cross pages; a plain click never moves the ruler, Alt+click does; far away, a button brings it back. */
+async function moveAround(win: Page): Promise<void> {
   await win.click('#title')
   await win.keyboard.press('1')
   for (let i = 0; i < 40; i++) await win.keyboard.press('j')
   await expect.poll(() => rulerPage(win)).toBeGreaterThan(1)
 
-  // A plain click never moves the ruler; Alt+click does.
   const before = await saved(win)
   const span = win.locator('.page[data-page-number="1"] .textLayer span').nth(6)
   await span.scrollIntoViewIfNeeded()
@@ -86,29 +89,39 @@ test('reading ruler: keys, step modes, settings, Alt+click, asking about it, res
   await win.keyboard.up('Alt')
   await expect.poll(() => rulerPage(win)).toBe(1)
 
-  // Scrolled far away: a button brings the ruler back.
   await win.evaluate(() => (document.getElementById('viewerContainer')!.scrollTop = 1e6))
   await expect(win.locator('#back-to-ruler')).toBeVisible()
   await expect(win.locator('#back-to-ruler')).toContainText('↑')
   await win.click('#back-to-ruler')
   await expect(win.locator('#back-to-ruler')).toBeHidden()
+}
 
-  // A asks about the text above the paper.
+/** A asks about the text above the paper. */
+async function askAboutRuler(win: Page): Promise<void> {
   await win.click('#title')
   await win.keyboard.press('a')
   await expect(win.locator('#chat-input')).toBeFocused()
   await expect(win.locator('#context-pill')).toContainText('¶ p. 1')
   await win.keyboard.press('Escape')
+}
+
+test('reading ruler: keys, step modes, settings, Alt+click, asking about it, restore', async ({ launch }) => {
+  const { win, errors, close } = await launch()
+  await test.step('line and paragraph steps', () => stepLinesAndParagraphs(win))
+  await test.step('step modes and the settings panel', () => stepModesAndSettings(win))
+  await test.step('across pages, Alt+click, back to the ruler', () => moveAround(win))
+  await test.step('ask about the ruler', () => askAboutRuler(win))
   const where = await saved(win)
   expect(errors).toEqual([])
   await close()
 
-  // Restart: the ruler comes back at the same place.
-  ;({ win } = await launch())
-  await expect(win.locator('#ruler-toggle')).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(async () => (await saved(win))?.ruler).toEqual(where?.ruler)
-  await win.click('#ruler-toggle')
-  await expect(win.locator('#ruler-toggle')).toHaveAttribute('aria-pressed', 'false')
+  await test.step('the ruler comes back at the same place after a restart', async () => {
+    const { win } = await launch()
+    await expect(win.locator('#ruler-toggle')).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(async () => (await saved(win))?.ruler).toEqual(where?.ruler)
+    await win.click('#ruler-toggle')
+    await expect(win.locator('#ruler-toggle')).toHaveAttribute('aria-pressed', 'false')
+  })
 })
 
 test('zoom, page layout and page navigation, restored per book', async ({ launch }) => {

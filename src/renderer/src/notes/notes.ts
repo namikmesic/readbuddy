@@ -10,7 +10,7 @@
 // Claude can change notes too when asked (the chat shows those changes, with Undo);
 // notes whose words Claude wrote last carry a small sparkle.
 
-import type { Anchor, ReaderNote } from '../../../shared/api'
+import type { Anchor, PageRect, ReaderNote } from '../../../shared/api'
 import type { BookText } from '../ai/bookText'
 import type { HighlightLayer } from '../ai/highlights'
 import type { BookView } from '../bookView'
@@ -30,6 +30,28 @@ const readingOrder = (a: ReaderNote, b: ReaderNote): number =>
   Math.min(...a.anchor.pages) - Math.min(...b.anchor.pages) ||
   (a.anchor.rects?.[0]?.y ?? -1) - (b.anchor.rects?.[0]?.y ?? -1) ||
   a.createdAt - b.createdAt
+
+/** The notes a filter shows: all in reading order, or the to-dos (open ones first). */
+function notesToShow(notes: ReaderNote[], filter: 'all' | 'todo'): ReaderNote[] {
+  const sorted = [...notes].sort(readingOrder)
+  if (filter === 'all') return sorted
+  return [...sorted.filter((n) => n.todo && !n.done), ...sorted.filter((n) => n.todo && n.done)]
+}
+
+/** Highlights: every passage note, plus the passage of a note being written (id -1,
+ *  shown as the active one). */
+function noteMarks(notes: ReaderNote[], draft: Anchor | undefined, active: number | null): { marks: { id: number; rects: PageRect[] }[]; active: number | null } {
+  const marks = notes.filter((n) => n.anchor.rects?.length).map((n) => ({ id: n.id, rects: n.anchor.rects! }))
+  if (!draft?.rects?.length) return { marks, active }
+  return { marks: [...marks, { id: -1, rects: draft.rects }], active: -1 }
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  if (className) e.className = className
+  if (text !== undefined) e.textContent = text
+  return e
+}
 
 /** What the notes use of the book view: jumping to a note's place. */
 type NotesBook = Pick<BookView, 'scrollToContentY' | 'goToPage'>
@@ -201,7 +223,20 @@ export class NotesPanel {
   private render(): void {
     // Keep focus in the editor across redraws (e.g. ticking another note's checkbox).
     const editorFocused = document.activeElement?.classList.contains('note-input') ?? false
+    this.renderControls()
+    const items = this.listItems()
+    this.list.replaceChildren(...items)
+    this.empty.hidden = items.length > 0
+    $('notes-empty-todo').hidden = this.filter !== 'todo'
+    $('notes-empty-all').hidden = this.filter === 'todo'
+    const draft = this.editing?.kind === 'new' ? this.editing.anchor : undefined
+    const { marks, active } = noteMarks(this.notes, draft, this.active)
+    this.highlights.setMarks('notes', marks, active)
+    if (editorFocused) this.focusEditor()
+  }
 
+  /** The filter buttons, and the tab's badge with the number of open to-dos. */
+  private renderControls(): void {
     for (const b of $('notes-filter').querySelectorAll<HTMLElement>('button')) {
       b.setAttribute('aria-pressed', String(b.dataset.value === this.filter))
     }
@@ -210,42 +245,22 @@ export class NotesPanel {
     badge.textContent = open ? String(open) : ''
     badge.hidden = !open
     badge.title = `${open} open to-do${open === 1 ? '' : 's'}`
+  }
 
-    const sorted = [...this.notes].sort(readingOrder)
-    const shown =
-      this.filter === 'todo'
-        ? [...sorted.filter((n) => n.todo && !n.done), ...sorted.filter((n) => n.todo && n.done)]
-        : sorted
-
-    const items: HTMLElement[] = []
-    if (this.editing?.kind === 'new') items.push(this.renderEditor(this.editing))
+  /** The new-note editor, then the notes, with chapter headings in reading order
+   *  (the to-do list is just a list). A note being edited shows as its editor. */
+  private listItems(): HTMLElement[] {
+    const e = this.editing
+    const items: HTMLElement[] = e?.kind === 'new' ? [this.renderEditor(e)] : []
     let chapter: string | undefined | null = null
-    for (const n of shown) {
-      // Chapter headings (reading order only; the to-do list is just a list).
+    for (const n of notesToShow(this.notes, this.filter)) {
       if (this.filter === 'all' && n.chapter !== chapter) {
         chapter = n.chapter
-        if (chapter) {
-          const h = document.createElement('div')
-          h.className = 'notes-chapter'
-          h.textContent = chapter
-          items.push(h)
-        }
+        if (chapter) items.push(el('div', 'notes-chapter', chapter))
       }
-      items.push(this.editing?.kind === 'edit' && this.editing.id === n.id ? this.renderEditor(this.editing, n) : this.renderNote(n))
+      items.push(e?.kind === 'edit' && e.id === n.id ? this.renderEditor(e, n) : this.renderNote(n))
     }
-    this.list.replaceChildren(...items)
-
-    this.empty.hidden = items.length > 0
-    $('notes-empty-todo').hidden = this.filter !== 'todo'
-    $('notes-empty-all').hidden = this.filter === 'todo'
-
-    // Highlights: every passage note, plus the passage of a note being written.
-    const marks = this.notes.filter((n) => n.anchor.rects?.length).map((n) => ({ id: n.id, rects: n.anchor.rects! }))
-    const draft = this.editing?.kind === 'new' ? this.editing.anchor.rects : undefined
-    if (draft?.length) marks.push({ id: -1, rects: draft })
-    this.highlights.setMarks('notes', marks, draft?.length ? -1 : this.active)
-
-    if (editorFocused) this.focusEditor()
+    return items
   }
 
   private renderNote(note: ReaderNote): HTMLElement {
@@ -298,21 +313,22 @@ export class NotesPanel {
 
   private renderEditor(e: Editing, note?: ReaderNote): HTMLElement {
     const anchor = e.kind === 'new' ? e.anchor : note!.anchor
-    const el = document.createElement('div')
-    el.className = 'note editing'
-
-    const head = document.createElement('div')
-    head.className = 'note-head'
-    const label = document.createElement('span')
-    label.className = 'note-editor-label'
-    label.textContent = e.kind === 'new' ? 'New note' : 'Edit note'
-    head.append(label, this.placeChip(anchor, null))
-    el.append(head)
+    const editor = el('div', 'note editing')
+    const head = el('div', 'note-head')
+    head.append(el('span', 'note-editor-label', e.kind === 'new' ? 'New note' : 'Edit note'), this.placeChip(anchor, null))
+    editor.append(head)
     const quote = this.quote(anchor)
-    if (quote) el.append(quote)
+    if (quote) editor.append(quote)
+    const save = el('button', 'primary', 'Save')
+    save.disabled = !e.text.trim()
+    save.addEventListener('click', () => void this.save())
+    editor.append(this.editorInput(e, save), this.editorRow(e, save))
+    return editor
+  }
 
-    const input = document.createElement('textarea')
-    input.className = 'note-input'
+  /** The text box. Its text goes straight into `e`, so a redraw keeps it. */
+  private editorInput(e: Editing, save: HTMLButtonElement): HTMLTextAreaElement {
+    const input = el('textarea', 'note-input')
     input.rows = 3
     input.placeholder = 'Your note…'
     input.value = e.text
@@ -330,32 +346,23 @@ export class NotesPanel {
         this.cancelEdit()
       }
     })
-    el.append(input)
+    return input
+  }
 
-    const row = document.createElement('div')
-    row.className = 'note-editor-row'
-    const toggle = document.createElement('label')
-    toggle.className = 'todo-toggle'
-    const box = document.createElement('input')
+  /** Under the text box: the To-do toggle, a keyboard hint, Cancel and Save. */
+  private editorRow(e: Editing, save: HTMLButtonElement): HTMLElement {
+    const row = el('div', 'note-editor-row')
+    const toggle = el('label', 'todo-toggle')
+    const box = el('input')
     box.type = 'checkbox'
     box.checked = e.todo
     box.addEventListener('change', () => (e.todo = box.checked))
     toggle.append(box, ' To-do')
     toggle.title = 'Something to come back to: gets a checkbox and shows under To-dos'
-    const hint = document.createElement('span')
-    hint.className = 'composer-hint'
-    hint.textContent = 'Enter to save · Shift+Enter new line · Esc cancel'
-    const cancel = document.createElement('button')
-    cancel.textContent = 'Cancel'
+    const cancel = el('button', '', 'Cancel')
     cancel.addEventListener('click', () => this.cancelEdit())
-    const save = document.createElement('button')
-    save.className = 'primary'
-    save.textContent = 'Save'
-    save.disabled = !e.text.trim()
-    save.addEventListener('click', () => void this.save())
-    row.append(toggle, hint, cancel, save)
-    el.append(row)
-    return el
+    row.append(toggle, el('span', 'composer-hint', 'Enter to save · Shift+Enter new line · Esc cancel'), cancel, save)
+    return row
   }
 
   private cancelEdit(): void {

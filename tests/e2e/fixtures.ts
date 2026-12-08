@@ -54,19 +54,33 @@ interface Fixtures {
   launch(options?: LaunchOptions): Promise<Launched>
 }
 
-async function start(userData: string, apiUrl: string, o: LaunchOptions): Promise<Launched> {
+/** The app's environment: the fake API, a key (or none), coverage collection. */
+function appEnv(apiUrl: string, o: LaunchOptions): Record<string, string> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), ANTHROPIC_BASE_URL: apiUrl, ...o.env }
   delete env['ANTHROPIC_API_KEY']
   if (o.apiKey !== null) env['ANTHROPIC_API_KEY'] = o.apiKey ?? 'sk-ant-test'
   if (COVERAGE) env['NODE_V8_COVERAGE'] = RAW_COVERAGE_DIR
+  return env
+}
+
+/** The page's coverage, saved in the same shape as NODE_V8_COVERAGE files, so one
+ *  converter handles both. */
+async function saveRendererCoverage(win: Page): Promise<void> {
+  const result = await win.coverage.stopJSCoverage().catch(() => [])
+  mkdirSync(RAW_COVERAGE_DIR, { recursive: true })
+  writeFileSync(join(RAW_COVERAGE_DIR, `renderer-${randomUUID()}.json`), JSON.stringify({ result }))
+}
+
+async function start(userData: string, apiUrl: string, o: LaunchOptions): Promise<Launched> {
   // Containers run tests as root, where Chromium refuses to start with its sandbox.
   const args = process.getuid?.() === 0 ? ['--no-sandbox'] : []
-  const app = await _electron.launch({ executablePath: electronBinary, args: [...args, `--user-data-dir=${userData}`, ROOT], cwd: ROOT, env })
+  const app = await _electron.launch({ executablePath: electronBinary, args: [...args, `--user-data-dir=${userData}`, ROOT], cwd: ROOT, env: appEnv(apiUrl, o) })
   const win = await app.firstWindow()
   const errors: string[] = []
   win.on('pageerror', (e) => errors.push(e.message))
   await win.setViewportSize(o.size ?? { width: 1400, height: 900 })
   if (COVERAGE) {
+    // Coverage starts after the first load, so reload to cover startup too.
     await win.coverage.startJSCoverage({ resetOnNavigation: false })
     await win.reload()
   }
@@ -84,12 +98,7 @@ async function start(userData: string, apiUrl: string, o: LaunchOptions): Promis
     async close() {
       if (closed) return
       closed = true
-      if (COVERAGE) {
-        const result = await win.coverage.stopJSCoverage().catch(() => [])
-        mkdirSync(RAW_COVERAGE_DIR, { recursive: true })
-        // Same shape as NODE_V8_COVERAGE files, so one converter handles both.
-        writeFileSync(join(RAW_COVERAGE_DIR, `renderer-${randomUUID()}.json`), JSON.stringify({ result }))
-      }
+      if (COVERAGE) await saveRendererCoverage(win)
       await app.close()
     }
   }

@@ -33,30 +33,23 @@
 // changes as a card with Undo. A call shows as "running" as soon as Claude starts
 // writing it. The Notes tab is told to reload (ChatNotes.refresh).
 
-import type { AiEvent, Anchor, NoteChange, ToolStep, Turn } from '../../../shared/api'
+//
+// The parts: turnView.ts draws each turn, contextPill.ts the line above the input,
+// keySetup.ts the key setup and dialog, places.ts the page labels and highlights.
+// This file holds the conversation: its state, sending, and the backend's events.
+
+import type { AiEvent, Anchor, AskStarted, Turn } from '../../../shared/api'
 import type { BookView } from '../bookView'
-import { icon } from '../icons'
+import { $ } from '../dom'
 import type { NotesPanel } from '../notes/notes'
 import type { SidePanel } from '../panel'
 import type { BookText } from './bookText'
+import { fillPill } from './contextPill'
 import type { HighlightLayer } from './highlights'
-import { renderMarkdown } from './markdown'
-import { $ } from '../dom'
-
-
-/** Same passage (or same pages), ignoring how the anchor object was built. */
-const samePlace = (a: Anchor, b: Anchor | undefined): boolean =>
-  b !== undefined &&
-  a.kind === b.kind &&
-  [...a.pages].sort().join() === [...b.pages].sort().join() &&
-  (a.kind === 'view' || a.text === b.text)
-
-const pageLabel = (pages: number[]): string => {
-  const sorted = [...new Set(pages)].sort((a, b) => a - b)
-  if (sorted.length === 1) return `p. ${sorted[0]}`
-  const contiguous = sorted.every((p, i) => i === 0 || p === sorted[i - 1] + 1)
-  return contiguous ? `pp. ${sorted[0]}–${sorted[sorted.length - 1]}` : `pp. ${sorted.join(', ')}`
-}
+import { KeySetup } from './keySetup'
+import { icon } from '../icons'
+import { pagesToOffer, passageMarks, samePlace } from './places'
+import { TurnView } from './turnView'
 
 /** What the chat uses of the book view: pages on screen, jumping to a place, scrolling. */
 type ChatBook = Pick<BookView, 'visiblePages' | 'scrollToContentY' | 'goToPage' | 'onScroll'>
@@ -65,18 +58,45 @@ type ChatBook = Pick<BookView, 'visiblePages' | 'scrollToContentY' | 'goToPage' 
  *  (or one of its changes was undone). */
 type ChatNotes = Pick<NotesPanel, 'show' | 'refresh'>
 
+/** The question and the (empty, about to stream) answer, as the backend stored them. */
+function newTurns(started: AskStarted, question: string, anchor: Anchor, threadId: number | null): [Turn, Turn] {
+  const now = Date.now()
+  const inThread = threadId !== null ? { threadId } : {}
+  return [
+    {
+      id: started.userTurnId,
+      role: 'user',
+      text: question,
+      anchor,
+      createdAt: now,
+      inWindow: true,
+      ...(started.recalled.length ? { recalled: started.recalled } : {}),
+      ...(started.readerNotes.length ? { readerNotes: started.readerNotes } : {}),
+      ...inThread
+    },
+    { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now, inWindow: true, ...inThread }
+  ]
+}
+
+/** Why a finished answer shows an error, if it does. */
+function answerError(turn: Turn, e: Extract<AiEvent, { type: 'done' | 'error' }>): string | undefined {
+  if (e.type === 'error') return e.message
+  return e.error ?? (e.refused && !turn.text ? 'Claude declined to answer this one.' : undefined)
+}
+
+function divider(text: string): HTMLElement {
+  const d = document.createElement('div')
+  d.className = 'memory-divider'
+  d.textContent = text
+  return d
+}
+
 export class AiChat {
   private readonly list = $<HTMLDivElement>('chat-messages')
   private readonly empty = $<HTMLElement>('ai-empty')
   private readonly input = $<HTMLTextAreaElement>('chat-input')
   private readonly sendButton = $<HTMLButtonElement>('chat-send')
-  private readonly pill = $<HTMLElement>('context-pill')
-  private readonly dialog = $<HTMLDialogElement>('key-dialog')
   private readonly threadBar = $<HTMLElement>('thread-bar')
-  private readonly setup = $<HTMLElement>('ai-setup')
-  private readonly start = $<HTMLElement>('ai-start')
-  private readonly setupKey = $<HTMLInputElement>('setup-key')
-  private readonly setupStatus = $<HTMLElement>('setup-status')
 
   private bookId = ''
   private title = ''
@@ -89,19 +109,24 @@ export class AiChat {
   private pending: Anchor | null = null
   /** `pending` is the passage just asked about, kept for a follow-up: dropped once it's off screen. */
   private pendingKept = false
-  /** Is an API key set? null until the backend has answered. Decides setup vs starters. */
-  private hasKey: boolean | null = null
   /** The answer being streamed, if any (one at a time). */
   private streaming: { requestId: string; turn: Turn } | null = null
   /** A question is being prepared (page text, storing it): blocks a second send. */
   private sending = false
-  /** Rendered answers, so a redraw doesn't re-parse every Markdown answer. */
-  private rendered = new Map<string, { text: string; html: DocumentFragment }>()
-  /** Tool step rows the reader expanded ("turnId:index"), kept open across redraws. */
-  private openSteps = new Set<string>()
   private renderQueued = false
+  /** The question whose highlight is marked active in the book. */
   private active: number | null = null
-  private afterKey: (() => void) | null = null
+  private statusTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly keys = new KeySetup(
+    () => this.input.focus(),
+    (message) => this.announce(message)
+  )
+  private readonly view = new TurnView({
+    showNote: (id) => this.notes.show(id),
+    showPlace: (turn) => this.showPlace(turn),
+    undo: (turn, index, card) => void this.undoChange(turn, index, card),
+    retry: () => void this.retry()
+  })
 
   constructor(
     private readonly highlights: HighlightLayer,
@@ -115,22 +140,17 @@ export class AiChat {
     $('ai-toggle').addEventListener('click', () => this.setOpen(!this.isOpen))
     // Switching to this tab: the context line may be stale (the view moved meanwhile).
     side.onChange((open, tab) => {
-      if (open && tab === 'chat') {
-        this.refreshContext()
-        void this.refreshKey()
-      }
+      if (!open || tab !== 'chat') return
+      this.refreshContext()
+      void this.keys.refresh()
     })
     this.setUpComposer()
-    this.setUpKeyDialog()
-    this.setUpEmpty()
+    // Starters (empty panel, with a key): one click asks about what's on screen (or the chosen passage).
+    for (const b of $('ai-start').querySelectorAll<HTMLButtonElement>('[data-starter]')) {
+      b.addEventListener('click', () => void this.send(b.textContent ?? ''))
+    }
     $('thread-back').addEventListener('click', () => this.closeThread())
-    void this.refreshKey()
-  }
-
-  /** Ask the backend whether a key is set (it never sends the key itself). */
-  private async refreshKey(): Promise<void> {
-    this.hasKey = await window.readbuddy.ai.hasKey()
-    this.renderEmpty()
+    void this.keys.refresh()
   }
 
   // --- Book & visibility ------------------------------------------------------------
@@ -146,14 +166,12 @@ export class AiChat {
     // An answer still streaming for the previous book keeps going in the
     // background (it's saved there); this book's chat isn't blocked by it.
     this.streaming = null
-    this.rendered.clear()
+    this.view.clear()
     this.turns = []
     const turns = await window.readbuddy.session.load(bookId)
     if (this.bookId !== bookId) return // another book was opened meanwhile
     this.turns = turns
-    this.render()
-    this.refreshContext()
-    this.list.scrollTop = this.list.scrollHeight
+    this.showLatest()
   }
 
   /** Is the chat on screen (panel open, on the Ask AI tab)? */
@@ -162,12 +180,20 @@ export class AiChat {
   }
 
   setOpen(open: boolean): void {
-    if (open) this.side.show('chat')
-    else if (this.isOpen) this.side.hide()
-    if (open) {
-      this.refreshContext()
-      this.list.scrollTop = this.list.scrollHeight
+    if (!open) {
+      if (this.isOpen) this.side.hide()
+      return
     }
+    this.side.show('chat')
+    this.refreshContext()
+    this.list.scrollTop = this.list.scrollHeight
+  }
+
+  /** Redraw, and scroll to the newest message. */
+  private showLatest(): void {
+    this.render()
+    this.refreshContext()
+    this.list.scrollTop = this.list.scrollHeight
   }
 
   // --- Threads ----------------------------------------------------------------------
@@ -177,19 +203,18 @@ export class AiChat {
     return this.turns.filter((t) => (this.thread === null ? t.threadId === undefined : t.threadId === this.thread))
   }
 
-  private rootOf(threadId: number): Turn | undefined {
-    return this.turns.find((t) => t.id === threadId)
+  /** The open thread's question (undefined in the main conversation). */
+  private threadRoot(threadId = this.thread): Turn | undefined {
+    return threadId === null ? undefined : this.turns.find((t) => t.id === threadId)
   }
 
   /** Show the side thread on a main-conversation question. */
   openThread(rootId: number): void {
-    const root = this.rootOf(rootId)
+    const root = this.threadRoot(rootId)
     if (!root || root.role !== 'user' || root.threadId !== undefined) return
     this.thread = rootId
-    this.setOpen(true)
-    this.render()
-    this.refreshContext()
-    this.list.scrollTop = this.list.scrollHeight
+    this.side.show('chat')
+    this.showLatest()
     this.input.focus()
   }
 
@@ -213,88 +238,50 @@ export class AiChat {
    *  In a thread, a different place starts in the main conversation (what you'd
    *  typed stays in the input); the thread's own place stays a follow-up. */
   askAbout(anchor: Anchor): void {
-    const root = this.thread !== null ? this.rootOf(this.thread) : undefined
-    if (root && samePlace(anchor, root.anchor)) {
-      this.setOpen(true)
-      this.input.focus()
-      return
-    }
-    this.pending = anchor
-    this.pendingKept = false
-    if (this.thread !== null) {
-      this.thread = null
-      this.render()
-      this.list.scrollTop = this.list.scrollHeight // where the new question will go
+    if (!samePlace(anchor, this.threadRoot()?.anchor)) {
+      this.pending = anchor
+      this.pendingKept = false
+      if (this.thread !== null) {
+        this.thread = null
+        this.render()
+        this.list.scrollTop = this.list.scrollHeight // where the new question will go
+      }
     }
     this.setOpen(true)
-    this.refreshContext()
     this.input.focus()
   }
 
   /** What the next question will be about. In a thread, always the place of the
    *  question the thread follows up on. */
   private currentAnchor(): Anchor {
-    const root = this.thread !== null ? this.rootOf(this.thread) : undefined
-    if (root?.anchor) return root.anchor
+    const rootAnchor = this.threadRoot()?.anchor
+    if (rootAnchor) return rootAnchor
     const pages = this.book.visiblePages()
     // The passage from the last answer only stays while it's still on screen.
-    if (this.pending && this.pendingKept && pages.length && !this.pending.pages.some((p) => pages.includes(p))) {
-      this.pending = null
-      this.pendingKept = false
-    }
-    if (this.pending) return this.pending
-    return { kind: 'view', pages: pages.length ? pages : [1] }
+    const offScreen = pages.length > 0 && !this.pending?.pages.some((p) => pages.includes(p))
+    if (this.pendingKept && offScreen) this.dropPending()
+    return this.pending ?? { kind: 'view', pages: pages.length ? pages : [1] }
+  }
+
+  private dropPending(): void {
+    this.pending = null
+    this.pendingKept = false
   }
 
   /** Update the "context" line above the input (call when the view changes). */
   refreshContext(): void {
     if (!this.isOpen) return
     const anchor = this.currentAnchor()
-    this.pill.replaceChildren()
-    this.pill.classList.toggle('selection', anchor.kind === 'selection')
-    const label = document.createElement('span')
-    label.className = 'pill-label'
-    if (this.thread !== null) {
-      // A follow-up: about the same place as the thread's question.
-      label.textContent = `Follow-up on ${anchor.kind === 'selection' ? '¶ ' : ''}${pageLabel(anchor.pages)}`
-      const quote = document.createElement('span')
-      quote.className = 'pill-quote'
-      quote.textContent = anchor.kind === 'selection' ? (anchor.text ?? '') : 'Same pages as the question'
-      this.pill.append(label, quote)
-      // Read on since? Those pages go along with the follow-up; say so.
-      const beyond = this.pagesBeyond(anchor)
-      if (beyond.length) {
-        const also = document.createElement('span')
-        also.className = 'pill-also'
-        also.textContent = `+ ${pageLabel(beyond)} on screen`
-        also.title = 'Claude also gets the text of the pages you’re looking at'
-        this.pill.append(also)
-      }
-      this.input.placeholder = 'Ask a follow-up…'
-      return
-    }
-    if (anchor.kind === 'selection') {
-      label.textContent = `${this.pendingKept ? 'Still on ' : ''}¶ ${pageLabel(anchor.pages)}`
-      const quote = document.createElement('span')
-      quote.className = 'pill-quote'
-      quote.textContent = anchor.text ?? ''
-      const clear = document.createElement('button')
-      clear.className = 'tool pill-clear'
-      clear.title = 'Use the visible pages instead'
-      clear.setAttribute('aria-label', 'Remove selection')
-      clear.append(icon('close'))
-      clear.addEventListener('click', () => {
-        this.pending = null
-        this.pendingKept = false
+    this.input.placeholder = fillPill($('context-pill'), anchor, {
+      inThread: this.thread !== null,
+      kept: this.pendingKept,
+      beyond: this.thread !== null ? this.pagesBeyond(anchor) : [],
+      clear: () => {
+        this.dropPending()
         this.refreshContext()
         this.input.focus()
-      })
-      this.pill.append(label, quote, clear)
-    } else {
-      label.textContent = `Viewing ${pageLabel(anchor.pages)}`
-      this.pill.append(label)
-    }
-    this.input.placeholder = anchor.kind === 'selection' ? 'Ask about this passage…' : 'Ask about these pages…'
+      }
+    })
   }
 
   /** Pages on screen that aren't part of `anchor` (in a thread: where the reader read on to). */
@@ -317,12 +304,23 @@ export class AiChat {
     setTimeout(() => el?.classList.remove('flash'), 1200)
   }
 
+  /** A question's place chip: go to the passage (and mark its highlight) or the pages. */
+  private showPlace(turn: Turn): void {
+    const a = turn.anchor!
+    if (a.kind === 'selection') {
+      this.active = turn.id
+      this.render()
+    }
+    const y = a.kind === 'selection' && a.rects ? this.highlights.topOf(a.rects) : null
+    if (y !== null) this.book.scrollToContentY(y)
+    else this.book.goToPage(a.pages[0])
+  }
+
   // --- Asking -----------------------------------------------------------------------
 
   private async send(question: string, anchor = this.currentAnchor(), threadId = this.thread): Promise<void> {
     // A thread's questions are always about its own question's place.
-    const root = threadId !== null ? this.rootOf(threadId) : undefined
-    if (root?.anchor) anchor = root.anchor
+    anchor = this.threadRoot(threadId)?.anchor ?? anchor
     if (!question.trim() || this.streaming || this.sending || !this.text) return
     // Claimed before the first await, so a second Enter can't send it twice.
     this.sending = true
@@ -343,34 +341,19 @@ export class AiChat {
     const bookId = this.bookId
     const text = this.text!
     if (!(await window.readbuddy.ai.hasKey())) {
+      // Keep the question; it goes out once a key works.
       if (!this.input.value) this.input.value = question
-      this.afterKey = () => void this.send(question, anchor, threadId)
-      this.hasKey = false
+      this.keys.missing()
       this.render()
-      // The setup sits inside the empty panel, which a conversation hides.
-      if (!this.empty.hidden && !this.setup.hidden) {
-        // The setup is on screen: no pop-up, point at the key field instead.
-        this.setupStatus.className = 'setup-status'
-        this.setupStatus.textContent = 'Paste your key first. Your question is kept and goes out once you’re connected.'
-        this.setupKey.focus()
-      } else {
-        this.openKeyDialog()
-      }
+      this.keys.need(() => void this.send(question, anchor, threadId))
       return
     }
-
-    // Pages to offer: a selection's page and the one before it (for references
-    // like "as above"); for a view, the pages on screen. The backend only sends
-    // the ones Claude hasn't seen yet in this conversation.
     // In a thread, the question stays about the thread's place, but the reader has
     // often read on since: the pages on screen go along too.
-    const first = Math.min(...anchor.pages)
     const viewing = threadId !== null ? this.pagesBeyond(anchor) : []
-    const offer = [...(anchor.kind === 'selection' ? [first - 1, ...anchor.pages] : anchor.pages), ...viewing]
-    const pageNumbers = [...new Set(offer)].filter((p) => p >= 1).sort((a, b) => a - b)
     const [pages, chapter] = await Promise.all([
-      Promise.all(pageNumbers.map(async (page) => ({ page, text: await text.pageText(page) }))),
-      text.chapter(first)
+      Promise.all(pagesToOffer(anchor, viewing).map(async (page) => ({ page, text: await text.pageText(page) }))),
+      text.chapter(Math.min(...anchor.pages))
     ])
     if (this.bookId !== bookId) return
 
@@ -386,33 +369,47 @@ export class AiChat {
       ...(viewing.length ? { viewing } : {})
     })
     if (this.bookId !== bookId) return // saved in that book's conversation
-    const now = Date.now()
-    const inThread = threadId !== null ? { threadId } : {}
-    this.turns.push({
-      id: started.userTurnId,
-      role: 'user',
-      text: question,
-      anchor,
-      createdAt: now,
-      inWindow: true,
-      ...(started.recalled.length ? { recalled: started.recalled } : {}),
-      ...(started.readerNotes.length ? { readerNotes: started.readerNotes } : {}),
-      ...inThread
-    })
-    const answer: Turn = { id: started.assistantTurnId, role: 'assistant', text: '', createdAt: now, inWindow: true, ...inThread }
-    this.turns.push(answer)
+    const [asked, answer] = newTurns(started, question, anchor, threadId)
+    this.turns.push(asked, answer)
     this.streaming = { requestId, turn: answer }
     // A passage stays for the next main-conversation question, while it's on screen.
     this.pending = anchor.kind === 'selection' && threadId === null ? anchor : null
     this.pendingKept = this.pending !== null
     this.announce('Asking Claude…')
-    this.active = anchor.kind === 'selection' ? started.userTurnId : this.active
-    this.render()
-    this.refreshContext()
-    this.list.scrollTop = this.list.scrollHeight
+    if (anchor.kind === 'selection') this.active = asked.id
+    this.showLatest()
   }
 
-  // --- Memory ------------------------------------------------------------------------
+  private stop(): void {
+    if (this.streaming) window.readbuddy.ai.cancel(this.streaming.requestId)
+  }
+
+  /** Ask the last question of the conversation on screen again (after an error). */
+  private async retry(): Promise<void> {
+    const [question, answer] = this.conversation().slice(-2)
+    if (answer?.role !== 'assistant' || question?.role !== 'user' || !question.anchor) return
+    const threadId = this.thread
+    await window.readbuddy.session.deleteTurns(this.bookId, [question.id, answer.id])
+    this.turns = this.turns.filter((t) => t !== question && t !== answer)
+    this.render()
+    void this.send(question.text, question.anchor, threadId)
+  }
+
+  private async undoChange(turn: Turn, index: number, card: HTMLElement): Promise<void> {
+    const bookId = this.bookId
+    card.classList.add('busy')
+    const result = await window.readbuddy.ai.undoNoteChange(bookId, turn.id, index)
+    card.classList.remove('busy')
+    if (this.bookId !== bookId) return
+    if (!result.ok) return this.showStatus(`Couldn't undo: ${result.error}`, true)
+    const changes = [...(turn.noteChanges ?? [])]
+    changes[index] = { ...changes[index], undone: true }
+    turn.noteChanges = changes
+    void this.notes.refresh(bookId)
+    this.render()
+  }
+
+  // --- Memory and status ------------------------------------------------------------
 
   /** Move older messages into memory notes now (menu item; normally automatic). */
   compactNow(): void {
@@ -420,16 +417,14 @@ export class AiChat {
     void window.readbuddy.ai.compact(this.bookId, this.title)
   }
 
-  private memoryTimer: ReturnType<typeof setTimeout> | undefined
-
   /** The status line above the composer. Hides itself after a few seconds unless `sticky`. */
   private showStatus(message: string, error: boolean, sticky = false): void {
     const status = $('memory-status')
-    clearTimeout(this.memoryTimer)
+    clearTimeout(this.statusTimer)
     status.hidden = false
     status.classList.toggle('error', error)
     status.textContent = message
-    if (!sticky) this.memoryTimer = setTimeout(() => (status.hidden = true), 5000)
+    if (!sticky) this.statusTimer = setTimeout(() => (status.hidden = true), 5000)
   }
 
   private async onMemory(e: Extract<AiEvent, { type: 'memory' }>): Promise<void> {
@@ -447,44 +442,39 @@ export class AiChat {
     this.render()
   }
 
+  // --- Events from the backend ------------------------------------------------------
+
   private onEvent(e: AiEvent): void {
-    if (e.type === 'memory') {
-      void this.onMemory(e)
-      return
-    }
-    if (e.type === 'steps') {
-      // Can arrive for another book's answer still running in the background: its
-      // notes changed all the same, but only this book's chat shows the steps.
-      if (e.notesChanged) void this.notes.refresh(e.bookId)
-      if (e.bookId !== this.bookId) return
-      const turn = this.turns.find((t) => t.id === e.turnId)
-      if (!turn) return
-      turn.toolSteps = e.steps
-      turn.noteChanges = e.changes
-      if (this.streaming?.turn === turn) this.queueStreamRender()
-      else this.render()
-      return
-    }
+    if (e.type === 'memory') return void this.onMemory(e)
+    if (e.type === 'steps') return this.onSteps(e)
     if (!this.streaming || e.requestId !== this.streaming.requestId) return
-    const { turn } = this.streaming
     if (e.type === 'delta') {
-      turn.text += e.text
-      this.queueStreamRender()
-      return
+      this.streaming.turn.text += e.text
+      return this.queueStreamRender()
     }
+    this.finish(this.streaming.turn, e)
+  }
+
+  private onSteps(e: Extract<AiEvent, { type: 'steps' }>): void {
+    // Can arrive for another book's answer still running in the background: its
+    // notes changed all the same, but only this book's chat shows the steps.
+    if (e.notesChanged) void this.notes.refresh(e.bookId)
+    const turn = e.bookId === this.bookId ? this.turns.find((t) => t.id === e.turnId) : undefined
+    if (!turn) return
+    turn.toolSteps = e.steps
+    turn.noteChanges = e.changes
+    if (this.streaming?.turn === turn) this.queueStreamRender()
+    else this.render()
+  }
+
+  /** The answer ended: done, stopped, or failed. */
+  private finish(turn: Turn, e: Extract<AiEvent, { type: 'done' | 'error' }>): void {
     this.streaming = null
     // A call Claude was still writing when the answer ended never ran.
     if (turn.toolSteps?.some((s) => s.status === 'running')) turn.toolSteps = turn.toolSteps.filter((s) => s.status !== 'running')
-    if (e.type === 'done') {
-      if (e.error) turn.error = e.error
-      else if (e.refused && !turn.text) turn.error = 'Claude declined to answer this one.'
-    } else {
-      turn.error = e.message
-      if (e.needsKey) {
-        this.afterKey = () => void this.retry()
-        this.openKeyDialog(e.message)
-      }
-    }
+    const error = answerError(turn, e)
+    if (error) turn.error = error
+    if (e.type === 'error' && e.needsKey) this.keys.need(() => void this.retry(), e.message)
     this.render()
     this.announceAnswer(turn)
   }
@@ -508,142 +498,69 @@ export class AiChat {
     this.announce(`Claude: ${text.length > MAX ? `${text.slice(0, MAX)}… (continues in the conversation)` : text}`)
   }
 
-  private stop(): void {
-    if (this.streaming) window.readbuddy.ai.cancel(this.streaming.requestId)
-  }
-
-  /** Ask the last question of the conversation on screen again (after an error). */
-  private async retry(): Promise<void> {
-    const conversation = this.conversation()
-    const answer = conversation[conversation.length - 1]
-    const question = conversation[conversation.length - 2]
-    if (answer?.role !== 'assistant' || question?.role !== 'user' || !question.anchor) return
-    const threadId = this.thread
-    await window.readbuddy.session.deleteTurns(this.bookId, [question.id, answer.id])
-    this.turns = this.turns.filter((t) => t !== question && t !== answer)
-    this.render()
-    void this.send(question.text, question.anchor, threadId)
-  }
-
   // --- Rendering --------------------------------------------------------------------
 
   private render(): void {
-    const root = this.thread !== null ? this.rootOf(this.thread) : undefined
+    const root = this.threadRoot()
     if (this.thread !== null && !root) this.thread = null // its question was deleted
     const conversation = this.conversation()
     const showList = conversation.length > 0 || root !== undefined
     this.empty.hidden = showList
     this.list.hidden = !showList
-    this.renderEmpty()
+    this.keys.showEmptyState()
     this.threadBar.hidden = !root
-    const items: HTMLElement[] = []
-
-    if (root) {
-      // The thread: its question (and answer) at the top, then the follow-ups.
-      const title = $('thread-title')
-      title.replaceChildren()
-      const b = document.createElement('b')
-      b.textContent = 'Thread'
-      title.append(b, ` · ${root.text}`)
-      title.title = root.text
-      // The root's answer is the next main-conversation turn after it.
-      const next = this.turns.slice(this.turns.indexOf(root) + 1).find((t) => t.threadId === undefined)
-      for (const t of next?.role === 'assistant' ? [root, next] : [root]) {
-        const el = this.renderTurn(t)
-        el.classList.add('thread-root')
-        items.push(el)
-      }
-      const divider = document.createElement('div')
-      divider.className = 'memory-divider'
-      divider.textContent = conversation.length ? 'Follow-ups' : 'Ask a follow-up below. It stays in this thread.'
-      items.push(divider)
-    }
-
-    // Older messages moved into memory stay readable, below a divider that says so.
-    const firstLive = conversation.findIndex((t) => t.inWindow)
-    conversation.forEach((t, i) => {
-      if (i === firstLive && i > 0) {
-        const divider = document.createElement('div')
-        divider.className = 'memory-divider'
-        divider.textContent = 'Older messages are in memory. Claude recalls them as notes when you come back to those pages.'
-        items.push(divider)
-      }
-      // In a thread, a follow-up about the thread's own place doesn't repeat it.
-      const samePlace = root !== undefined && JSON.stringify(t.anchor) === JSON.stringify(root.anchor)
-      const el = this.renderTurn(t, samePlace)
-      if (!t.inWindow) el.classList.add('compacted')
-      items.push(el)
-      // Main conversation: under each answered question, a way into its thread.
-      const question = conversation[i - 1]
-      if (!root && t.role === 'assistant' && question?.role === 'user' && t.text.trim() && this.streaming?.turn !== t) {
-        items.push(this.threadLink(question))
-      }
-    })
-    this.list.replaceChildren(...items)
+    const head = root ? this.threadHead(root, conversation.length > 0) : []
+    this.list.replaceChildren(...head, ...this.conversationItems(conversation, root))
     // Questions about a passage get a highlight in the book.
-    // (Several questions about the same passage share one highlight.)
-    const seen = new Set<string>()
-    const marks = this.turns
-      .filter((t) => t.role === 'user' && t.anchor?.kind === 'selection' && t.anchor.rects?.length)
-      .filter((t) => {
-        const key = JSON.stringify(t.anchor!.rects)
-        if (seen.has(key)) return false
-        seen.add(key)
-        return true
-      })
-      .map((t) => ({ id: t.id, rects: t.anchor!.rects! }))
-    this.highlights.setMarks('chat', marks, this.active)
+    this.highlights.setMarks('chat', passageMarks(this.turns), this.active)
     // While an answer streams, Send becomes Stop.
     this.sendButton.textContent = this.streaming ? 'Stop' : 'Send'
   }
 
-  private renderTurn(turn: Turn, hidePlace = false): HTMLElement {
-    const el = document.createElement('div')
-    el.className = turn.role === 'user' ? 'turn user' : 'turn msg assistant'
-    el.dataset.turn = String(turn.id)
-    if (turn.role === 'user') {
-      const meta = document.createElement('div')
-      meta.className = 'turn-meta'
-      if (turn.recalled?.length) {
-        // The recall hook brought notes from memory into this question.
-        const mem = document.createElement('span')
-        mem.className = 'memory-chip'
-        const pages = [...new Set(turn.recalled.flatMap((r) => r.pages))]
-        mem.textContent = `memory · ${pageLabel(pages)}`
-        mem.title = 'Notes recalled from earlier in the conversation:\n' +
-          turn.recalled.map((r) => `• ${pageLabel(r.pages)}${r.passage ? `: “${r.passage.slice(0, 80)}”` : ''}`).join('\n')
-        meta.append(mem)
-      }
-      if (turn.readerNotes?.length) {
-        // The reader's own notes near this place went along with the question.
-        const notes = turn.readerNotes
-        const chip = document.createElement('button')
-        chip.className = 'notes-chip'
-        chip.textContent = `your notes · ${notes.length}`
-        chip.title = `Claude was shown ${notes.length === 1 ? 'your note' : `${notes.length} of your notes`} from around here. Click to see ${notes.length === 1 ? 'it' : 'the first'}.`
-        chip.addEventListener('click', () => this.notes.show(notes[0]))
-        meta.append(chip)
-      }
-      if (turn.anchor && !hidePlace) meta.append(this.anchorChip(turn))
-      if (meta.childElementCount) el.append(meta)
-      // The passage the question is about, quoted (a few lines; click to see all of it).
-      if (turn.anchor?.kind === 'selection' && turn.anchor.text && !hidePlace) {
-        const quote = document.createElement('blockquote')
-        quote.className = 'turn-quote'
-        quote.textContent = turn.anchor.text
-        quote.title = 'Click to show the whole passage'
-        quote.addEventListener('click', () => quote.classList.toggle('open'))
-        el.append(quote)
-      }
-      // (Questions from the old Explain/Simpler/Analogy buttons show their prompt text.)
-      const bubble = document.createElement('div')
-      bubble.className = 'bubble'
-      bubble.textContent = turn.text
-      el.append(bubble)
-      return el
-    }
-    this.fillAnswer(el, turn)
-    return el
+  /** A thread's top: the title bar, its question and answer, then a divider. */
+  private threadHead(root: Turn, hasFollowUps: boolean): HTMLElement[] {
+    const title = $('thread-title')
+    const b = document.createElement('b')
+    b.textContent = 'Thread'
+    title.replaceChildren(b, ` · ${root.text}`)
+    title.title = root.text
+    // The root's answer is the next main-conversation turn after it.
+    const next = this.turns.slice(this.turns.indexOf(root) + 1).find((t) => t.threadId === undefined)
+    const items = (next?.role === 'assistant' ? [root, next] : [root]).map((t) => this.turnEl(t, false))
+    for (const el of items) el.classList.add('thread-root')
+    return [...items, divider(hasFollowUps ? 'Follow-ups' : 'Ask a follow-up below. It stays in this thread.')]
+  }
+
+  private conversationItems(conversation: Turn[], root: Turn | undefined): HTMLElement[] {
+    const items: HTMLElement[] = []
+    // Older messages moved into memory stay readable, below a divider that says so.
+    const firstLive = conversation.findIndex((t) => t.inWindow)
+    conversation.forEach((t, i) => {
+      if (i === firstLive && i > 0) items.push(divider('Older messages are in memory. Claude recalls them as notes when you come back to those pages.'))
+      // In a thread, a follow-up about the thread's own place doesn't repeat it.
+      const el = this.turnEl(t, root !== undefined && JSON.stringify(t.anchor) === JSON.stringify(root.anchor))
+      el.classList.toggle('compacted', !t.inWindow)
+      items.push(el)
+      // Main conversation: under each answered question, a way into its thread.
+      const question = conversation[i - 1]
+      if (!root && question?.role === 'user' && this.answered(t)) items.push(this.threadLink(question))
+    })
+    return items
+  }
+
+  /** A finished answer with text (it can have a thread). */
+  private answered(t: Turn): boolean {
+    return t.role === 'assistant' && t.text.trim() !== '' && this.streaming?.turn !== t
+  }
+
+  private turnEl(turn: Turn, hidePlace: boolean): HTMLElement {
+    if (turn.role === 'user') return this.view.question(turn, hidePlace)
+    return this.view.answer(turn, this.answerState(turn))
+  }
+
+  private answerState(turn: Turn): { streaming: boolean; canRetry: boolean } {
+    // Only an error offers "Try again", and only on the last answer of the conversation on screen.
+    return { streaming: this.streaming?.turn === turn, canRetry: turn.error !== undefined && this.conversation().at(-1) === turn }
   }
 
   /** "Reply in thread", or "3 follow-ups" once the thread has some. */
@@ -658,215 +575,6 @@ export class AiChat {
     return link
   }
 
-  /** "¶ p. 65" for a passage, "pp. 64–65" for what was on screen. Click: go there. */
-  private anchorChip(turn: Turn): HTMLElement {
-    const a = turn.anchor!
-    const chip = document.createElement('button')
-    chip.className = 'anchor-chip'
-    if (a.kind === 'selection') {
-      chip.textContent = `¶ ${pageLabel(a.pages)}`
-      chip.title = a.text ? `“${a.text}”` : 'Show the passage'
-      chip.addEventListener('click', () => {
-        this.active = turn.id
-        this.render()
-        const y = a.rects ? this.highlights.topOf(a.rects) : null
-        if (y !== null) this.book.scrollToContentY(y)
-        else this.book.goToPage(a.pages[0])
-      })
-    } else {
-      chip.textContent = pageLabel(a.pages)
-      chip.title = 'Asked while viewing these pages'
-      chip.addEventListener('click', () => this.book.goToPage(a.pages[0]))
-    }
-    return chip
-  }
-
-  private fillAnswer(el: HTMLElement, turn: Turn): void {
-    const isStreaming = this.streaming?.turn === turn
-    el.replaceChildren()
-    // The text, with each tool step where it happened (`at` = text length then).
-    const steps = turn.toolSteps ?? []
-    let pos = 0
-    let group: HTMLElement | null = null
-    steps.forEach((step, i) => {
-      const at = Math.min(Math.max(step.at, pos), turn.text.length)
-      if (turn.text.slice(pos, at).trim()) {
-        el.append(this.markdown(turn, pos, at))
-        group = null
-      }
-      pos = at
-      if (!group) {
-        // Steps in a row share one box, so a search and the edit after it read as one action.
-        group = document.createElement('div')
-        group.className = 'tool-steps'
-        el.append(group)
-      }
-      group.append(this.stepEl(turn, step, i))
-    })
-    if (turn.text.slice(pos).trim()) el.append(this.markdown(turn, pos, turn.text.length))
-    // Answers from before steps were recorded: their change cards at the end.
-    if (!steps.length && turn.noteChanges?.length) {
-      const changes = document.createElement('div')
-      changes.className = 'tool-steps'
-      turn.noteChanges.forEach((c, i) => changes.append(this.changeCard(turn, c, i)))
-      el.append(changes)
-    }
-    // "Thinking" while nothing is coming in: before the first word, and after a tool
-    // ran (Claude reads the result and decides what's next).
-    const last = steps[steps.length - 1]
-    const afterTool = last !== undefined && last.status !== 'running' && last.at >= turn.text.length
-    if (isStreaming && ((!turn.text && !steps.length) || afterTool)) {
-      const thinking = document.createElement('span')
-      thinking.className = 'thinking'
-      thinking.textContent = 'Thinking'
-      el.append(thinking)
-    }
-    el.classList.toggle('streaming', isStreaming)
-    if (turn.error) {
-      const err = document.createElement('div')
-      err.className = 'msg-error'
-      err.textContent = turn.error
-      const conversation = this.conversation()
-      if (conversation[conversation.length - 1] === turn && !isStreaming) {
-        const retry = document.createElement('button')
-        retry.textContent = 'Try again'
-        retry.addEventListener('click', () => void this.retry())
-        err.append(' ', retry)
-      }
-      el.append(err)
-    }
-  }
-
-  /** One tool call. A change to a note is a card with Undo; anything else (a
-   *  search, a change that wasn't needed, an error) a quiet one-line row that
-   *  expands to show details. */
-  private stepEl(turn: Turn, step: ToolStep, index: number): HTMLElement {
-    const change = step.change !== undefined ? turn.noteChanges?.[step.change] : undefined
-    if (change) return this.changeCard(turn, change, step.change!)
-
-    const key = `${turn.id}:${index}`
-    const row = document.createElement(step.detail ? 'details' : 'div')
-    row.className = `tool-step ${step.status}`
-    const line = document.createElement(step.detail ? 'summary' : 'div')
-    line.className = 'tool-step-line'
-    line.append(icon(step.status === 'error' ? 'alert' : step.tool === 'find_notes' ? 'search' : step.tool === 'delete_note' ? 'trash' : 'edit'))
-    const label = document.createElement('span')
-    label.textContent = step.summary
-    line.append(label)
-    row.append(line)
-    if (step.detail && row instanceof HTMLDetailsElement) {
-      const detail = document.createElement('div')
-      detail.className = 'tool-step-detail'
-      detail.textContent = step.detail // plain text: note text and error messages
-      row.append(detail)
-      // Redraws (every frame while streaming) rebuild the row: keep it open if it was.
-      row.open = this.openSteps.has(key)
-      row.addEventListener('toggle', () => {
-        if (row.open) this.openSteps.add(key)
-        else this.openSteps.delete(key)
-      })
-    }
-    return row
-  }
-
-  /** A change Claude made to a note: what it did, where, the text (old struck
-   *  through, new below), and Undo. */
-  private changeCard(turn: Turn, c: NoteChange, index: number): HTMLElement {
-    const card = document.createElement('div')
-    card.className = `note-change ${c.action}`
-    card.classList.toggle('undone', Boolean(c.undone))
-
-    const head = document.createElement('div')
-    head.className = 'note-change-head'
-    const onlyTicked = c.action === 'updated' && c.before && c.after && c.before.text === c.after.text && c.before.todo === c.after.todo
-    const label =
-      c.action === 'added'
-        ? c.after?.todo ? 'Added a to-do' : 'Added a note'
-        : c.action === 'deleted'
-          ? 'Deleted a note'
-          : onlyTicked
-            ? c.after!.done ? 'Ticked off a to-do' : 'Reopened a to-do'
-            : 'Changed a note'
-    head.append(icon(c.action === 'deleted' ? 'trash' : c.action === 'added' ? 'note' : 'edit'))
-    const what = document.createElement('span')
-    what.className = 'note-change-label'
-    what.textContent = label
-    head.append(what)
-    const place = document.createElement('button')
-    place.className = 'anchor-chip'
-    place.textContent = pageLabel(c.pages)
-    place.title = 'Show the note'
-    // A deleted note (still deleted) has nothing to show.
-    place.disabled = c.action === 'deleted' ? !c.undone : c.action === 'added' && Boolean(c.undone)
-    place.addEventListener('click', () => this.notes.show(c.noteId))
-    head.append(place)
-    const spacer = document.createElement('span')
-    spacer.className = 'spacer'
-    head.append(spacer)
-    if (c.undone) {
-      const done = document.createElement('span')
-      done.className = 'note-change-undone'
-      done.textContent = 'Undone'
-      head.append(done)
-    } else {
-      const undo = document.createElement('button')
-      undo.className = 'note-change-undo'
-      undo.textContent = 'Undo'
-      undo.title = 'Put the note back the way it was'
-      undo.addEventListener('click', () => void this.undoChange(turn, index, card))
-      head.append(undo)
-    }
-    card.append(head)
-
-    // The words. Plain text (textContent): they're notes, not Markdown.
-    const line = (text: string, cls: string): HTMLElement => {
-      const div = document.createElement('div')
-      div.className = cls
-      div.textContent = text
-      return div
-    }
-    if (c.action === 'deleted' && c.before) card.append(line(c.before.text, 'note-change-old'))
-    else if (c.action === 'added' && c.after) card.append(line(c.after.text, 'note-change-new'))
-    else if (c.before && c.after) {
-      if (c.before.text !== c.after.text) card.append(line(c.before.text, 'note-change-old'), line(c.after.text, 'note-change-new'))
-      else card.append(line(c.after.text, 'note-change-same'))
-    }
-    return card
-  }
-
-  private async undoChange(turn: Turn, index: number, card: HTMLElement): Promise<void> {
-    const bookId = this.bookId
-    card.classList.add('busy')
-    const result = await window.readbuddy.ai.undoNoteChange(bookId, turn.id, index)
-    card.classList.remove('busy')
-    if (this.bookId !== bookId) return
-    if (!result.ok) {
-      this.showStatus(`Couldn't undo: ${result.error}`, true)
-      return
-    }
-    const changes = [...(turn.noteChanges ?? [])]
-    changes[index] = { ...changes[index], undone: true }
-    turn.noteChanges = changes
-    void this.notes.refresh(bookId)
-    this.render()
-  }
-
-  /** Part of an answer's Markdown (between tool steps) as HTML, parsed once per
-   *  version of that part. A part is wrapped, so the steps can sit between parts. */
-  private markdown(turn: Turn, start: number, end: number): HTMLElement {
-    const key = `${turn.id}:${start}`
-    const text = turn.text.slice(start, end)
-    let cached = this.rendered.get(key)
-    if (cached?.text !== text) {
-      cached = { text, html: renderMarkdown(text) }
-      this.rendered.set(key, cached)
-    }
-    const part = document.createElement('div')
-    part.className = 'answer-part'
-    part.append(cached.html.cloneNode(true))
-    return part
-  }
-
   /** Streaming: redraw just the answer being written, at most once per frame. */
   private queueStreamRender(): void {
     if (this.renderQueued) return
@@ -877,61 +585,8 @@ export class AiChat {
       const el = turn && this.list.querySelector<HTMLElement>(`[data-turn="${turn.id}"]`)
       if (!turn || !el) return
       const atBottom = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 60
-      this.fillAnswer(el, turn)
+      this.view.fillAnswer(el, turn, this.answerState(turn))
       if (atBottom) this.list.scrollTop = this.list.scrollHeight // follow the text as it arrives
-    })
-  }
-
-  // --- Empty panel: setup or starters -------------------------------------------------
-
-  /** Which empty state shows: setup without a key, starters with one, nothing until we know. */
-  private renderEmpty(): void {
-    this.setup.hidden = this.hasKey !== false
-    this.start.hidden = this.hasKey !== true
-  }
-
-  private setUpEmpty(): void {
-    // Starters: one click sends the question about what's on screen (or the chosen passage).
-    for (const b of this.start.querySelectorAll<HTMLButtonElement>('[data-starter]')) {
-      b.addEventListener('click', () => void this.send(b.textContent ?? ''))
-    }
-    const connect = $<HTMLButtonElement>('setup-connect')
-    const status = this.setupStatus
-    const run = async (): Promise<void> => {
-      const key = this.setupKey.value.trim()
-      if (!key) {
-        status.className = 'setup-status error'
-        status.textContent = 'Paste the key first.'
-        this.setupKey.focus()
-        return
-      }
-      connect.disabled = true
-      status.className = 'setup-status'
-      status.textContent = 'Checking the key with Anthropic…'
-      const result = await window.readbuddy.ai.setKey(key)
-      connect.disabled = false
-      if (!result.ok) {
-        status.className = 'setup-status error'
-        status.textContent = result.error
-        return
-      }
-      this.setupKey.value = ''
-      status.className = 'setup-status ok'
-      status.textContent = 'Works. Saved.'
-      this.hasKey = true
-      this.renderEmpty()
-      this.announce('Connected. You can ask now.')
-      const next = this.afterKey
-      this.afterKey = null
-      if (next) next()
-      else this.input.focus()
-    }
-    connect.addEventListener('click', () => void run())
-    this.setupKey.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault()
-        void run()
-      }
     })
   }
 
@@ -955,61 +610,9 @@ export class AiChat {
     })
   }
 
-  // --- API key dialog -----------------------------------------------------------------
+  // --- API key ------------------------------------------------------------------------
 
-  openKeyDialog(message?: string): void {
-    const status = $('key-status')
-    status.textContent = message ?? ''
-    status.classList.toggle('error', Boolean(message))
-    $<HTMLInputElement>('key-input').value = ''
-    void window.readbuddy.ai.hasKey().then((has) => {
-      $('key-remove').hidden = !has
-      if (!message) status.textContent = has ? 'A key is saved. Paste a new one to replace it.' : ''
-    })
-    if (!this.dialog.open) this.dialog.showModal()
-  }
-
-  private setUpKeyDialog(): void {
-    const input = $<HTMLInputElement>('key-input')
-    const status = $('key-status')
-    const save = $<HTMLButtonElement>('key-save')
-
-    save.addEventListener('click', async () => {
-      save.disabled = true
-      status.classList.remove('error')
-      status.textContent = 'Checking the key with Anthropic…'
-      const result = await window.readbuddy.ai.setKey(input.value)
-      save.disabled = false
-      if (!result.ok) {
-        status.textContent = result.error
-        status.classList.add('error')
-        return
-      }
-      input.value = ''
-      this.hasKey = true
-      this.renderEmpty()
-      const next = this.afterKey
-      this.afterKey = null
-      this.dialog.close()
-      next?.()
-    })
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault()
-        save.click()
-      }
-    })
-    $('key-cancel').addEventListener('click', () => {
-      this.afterKey = null
-      this.dialog.close()
-    })
-    $('key-remove').addEventListener('click', async () => {
-      await window.readbuddy.ai.clearKey()
-      status.classList.remove('error')
-      status.textContent = 'Key removed.'
-      $('key-remove').hidden = true
-      void this.refreshKey() // ANTHROPIC_API_KEY may still count as a key
-    })
-    this.dialog.addEventListener('cancel', () => (this.afterKey = null)) // Esc
+  openKeyDialog(): void {
+    this.keys.openDialog()
   }
 }

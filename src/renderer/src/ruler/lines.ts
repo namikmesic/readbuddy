@@ -160,76 +160,95 @@ export function xAtOffset(line: Line, offset: number): number {
 }
 
 // --- 0. PDF.js items -> positioned fragments ------------------------------------
-function toFragments(content: TextContent, vp: ViewportLike): Frag[] {
-  const frags: Frag[] = []
-  const scaleX = Math.hypot(vp.transform[0], vp.transform[1])
 
-  for (const raw of content.items) {
-    if (!('str' in raw)) continue // marked-content markers, not text
-    const item = raw as TextItem
-    if (!item.str.trim()) continue
-
-    // Item's text matrix, mapped into top-left page coordinates.
-    const [a, b, c, d, e, f] = multiply(vp.transform, item.transform)
-    const size = Math.hypot(c, d)
-    if (size < 1) continue
-    // Only horizontal, left-to-right text (skip rotated margin text etc.).
-    if (a <= 0 || Math.abs(Math.atan2(b, a)) > 0.03) continue
-
-    const style = content.styles[item.fontName]
-    let ascent = style?.ascent ?? 0.8
-    if (!(ascent >= 0.5 && ascent <= 1.2)) ascent = 0.8
-    const descent = clamp(style?.descent ?? -0.2, -0.4, 0)
-
-    const width = item.width > 0 ? item.width * scaleX : item.str.length * size * 0.5
-    frags.push({
-      text: item.str,
-      size,
-      parts: [{ text: item.str, left: e, right: e + width, size }],
-      left: e,
-      right: e + width,
-      top: f - size * ascent, // f is the baseline
-      bottom: f - size * descent
-    })
+/** A font's ascent and descent (fractions of the size), with sane fallbacks: some
+ *  PDFs report nonsense, which would make lines huge or overlap. */
+function verticalMetrics(style: { ascent?: number; descent?: number } | undefined): { ascent: number; descent: number } {
+  const ascent = style?.ascent ?? 0.8
+  return {
+    ascent: ascent >= 0.5 && ascent <= 1.2 ? ascent : 0.8,
+    descent: clamp(style?.descent ?? -0.2, -0.4, 0)
   }
-  return frags
+}
+
+/** One PDF.js text item as a fragment in top-left page coordinates, or null for
+ *  text we skip: whitespace, tiny text, rotated or right-to-left text. */
+function toFragment(item: TextItem, content: TextContent, vp: ViewportLike, scaleX: number): Frag | null {
+  if (!item.str.trim()) return null
+  // Item's text matrix, mapped into top-left page coordinates.
+  const [a, b, c, d, e, f] = multiply(vp.transform, item.transform)
+  const size = Math.hypot(c, d)
+  // Only horizontal, left-to-right text (skip rotated margin text etc.).
+  if (size < 1 || a <= 0 || Math.abs(Math.atan2(b, a)) > 0.03) return null
+  const { ascent, descent } = verticalMetrics(content.styles[item.fontName])
+  const width = item.width > 0 ? item.width * scaleX : item.str.length * size * 0.5
+  return {
+    text: item.str,
+    size,
+    parts: [{ text: item.str, left: e, right: e + width, size }],
+    left: e,
+    right: e + width,
+    top: f - size * ascent, // f is the baseline
+    bottom: f - size * descent
+  }
+}
+
+function toFragments(content: TextContent, vp: ViewportLike): Frag[] {
+  const scaleX = Math.hypot(vp.transform[0], vp.transform[1])
+  // Items without `str` are marked-content markers, not text.
+  const items = content.items.filter((raw): raw is TextItem => 'str' in raw)
+  return items.map((item) => toFragment(item, content, vp, scaleX)).filter((f): f is Frag => f !== null)
 }
 
 // --- 1. fragments -> rows ------------------------------------------------------
 // A fragment joins a row if its vertical center lies inside the row's "core"
 // (the box of its main text). That keeps superscripts and footnote markers
 // with their line, without chaining neighbouring lines together.
-function toRows(frags: Frag[]): Row[] {
-  const center = (r: { top: number; bottom: number }): number => (r.top + r.bottom) / 2
-  const sorted = [...frags].sort((p, q) => center(p) - center(q))
-  const rows: Row[] = []
 
-  for (const frag of sorted) {
-    const c = center(frag)
-    let best: Row | null = null
-    let bestOverlap = 0
-    for (let i = rows.length - 1; i >= Math.max(0, rows.length - 12); i--) {
-      const { core } = rows[i]
-      if (c < core.top || c > core.bottom) continue
-      const overlap = Math.min(frag.bottom, core.bottom) - Math.max(frag.top, core.top)
-      if (overlap > bestOverlap) {
-        best = rows[i]
-        bestOverlap = overlap
-      }
-    }
-    if (best) {
-      best.frags.push(frag)
-      // A bigger fragment (but not a giant drop cap) becomes the row's core.
-      if (frag.size > best.core.size && frag.size <= best.core.size * 1.6) {
-        best.core = { top: frag.top, bottom: frag.bottom, size: frag.size }
-      }
-    } else {
-      rows.push({ core: { top: frag.top, bottom: frag.bottom, size: frag.size }, frags: [frag] })
+const center = (r: { top: number; bottom: number }): number => (r.top + r.bottom) / 2
+
+/** The recent row whose core holds the fragment's center, overlapping it most. */
+function rowFor(frag: Frag, rows: Row[]): Row | null {
+  const c = center(frag)
+  let best: Row | null = null
+  let bestOverlap = 0
+  // Newest first: on a tie, the latest row wins.
+  for (const row of rows.slice(-12).reverse()) {
+    const { core } = row
+    const overlap = Math.min(frag.bottom, core.bottom) - Math.max(frag.top, core.top)
+    if (c >= core.top && c <= core.bottom && overlap > bestOverlap) {
+      best = row
+      bestOverlap = overlap
     }
   }
+  return best
+}
 
+function toRows(frags: Frag[]): Row[] {
+  const rows: Row[] = []
+  for (const frag of [...frags].sort((p, q) => center(p) - center(q))) {
+    const row = rowFor(frag, rows)
+    const core = { top: frag.top, bottom: frag.bottom, size: frag.size }
+    if (!row) {
+      rows.push({ core, frags: [frag] })
+      continue
+    }
+    row.frags.push(frag)
+    // A bigger fragment (but not a giant drop cap) becomes the row's core.
+    if (frag.size > row.core.size && frag.size <= row.core.size * 1.6) row.core = core
+  }
   for (const row of rows) row.frags.sort((p, q) => p.left - q.left)
   return rows.sort((p, q) => center(p.core) - center(q.core))
+}
+
+/** Add `f` to the end of `last` (same line): text, parts and extent. */
+function absorb(last: Frag, f: Frag, separator: string): void {
+  last.text += separator + f.text
+  last.parts.push(...f.parts)
+  last.right = Math.max(last.right, f.right)
+  last.top = Math.min(last.top, f.top)
+  last.bottom = Math.max(last.bottom, f.bottom)
+  last.size = Math.max(last.size, f.size)
 }
 
 // --- 2. rows -> pieces (split at gaps wider than ~1em) ----------------------------
@@ -240,19 +259,13 @@ function toPieces(row: Row): Frag[] {
     const gap = last ? f.left - last.right : Infinity
     if (last && gap < Math.max(last.size, f.size) * 1.0) {
       const needsSpace = gap > 0.15 * f.size && !last.text.endsWith(' ') && !f.text.startsWith(' ')
-      last.text += (needsSpace ? ' ' : '') + f.text
-      last.parts.push(...f.parts)
-      last.right = Math.max(last.right, f.right)
-      last.top = Math.min(last.top, f.top)
-      last.bottom = Math.max(last.bottom, f.bottom)
-      last.size = Math.max(last.size, f.size)
+      absorb(last, f, needsSpace ? ' ' : '')
     } else {
       pieces.push({ ...f, parts: [...f.parts] })
     }
   }
   return pieces
 }
-
 // --- 3. column gutters ----------------------------------------------------------
 // A gutter is an x position where many rows have a gap and few pieces cross it.
 // Searched recursively so 3-column layouts work too.
@@ -289,111 +302,108 @@ function findGutters(rows: Frag[][], x0: number, x1: number, depth = 0): number[
   ]
 }
 
-// --- 4-6. lines, reading order, paragraphs ------------------------------------------
-export function extractLines(content: TextContent, vp: ViewportLike): PageLines {
-  const rows = toRows(toFragments(content, vp))
-  const rowPieces = rows.map(toPieces)
-  const gutters = findGutters(rowPieces, 0, vp.width)
+// --- 4. pieces -> lines (one per row and column) -----------------------------------
 
-  const columnOf = (p: Rect): number => {
-    for (const g of gutters) if (p.left < g && p.right > g) return -1 // spans a gutter
-    return gutters.filter((g) => g <= p.left).length
-  }
+type Draft = Frag & { col: number }
 
-  // 4. Merge pieces of the same row & column into one line.
-  type Draft = Frag & { col: number }
-  const draftRows: Draft[][] = rowPieces.map((pieces) => {
-    const spans = pieces.some((p) => columnOf(p) === -1)
+/** Merge pieces of the same row & column into one line. A row with a piece that
+ *  spans a gutter is full-width (column -1): a heading or a figure caption. */
+function toDrafts(rowPieces: Frag[][], gutters: number[]): Draft[][] {
+  const columnOf = (p: Rect): number =>
+    gutters.some((g) => p.left < g && p.right > g) ? -1 : gutters.filter((g) => g <= p.left).length
+  return rowPieces.map((pieces) => {
+    const fullWidth = pieces.some((p) => columnOf(p) === -1)
     const out: Draft[] = []
     for (const p of pieces) {
-      const col = spans ? -1 : columnOf(p)
+      const col = fullWidth ? -1 : columnOf(p)
       const last = out[out.length - 1]
-      if (last && last.col === col) {
-        last.text += ' ' + p.text
-        last.parts.push(...p.parts)
-        last.right = Math.max(last.right, p.right)
-        last.top = Math.min(last.top, p.top)
-        last.bottom = Math.max(last.bottom, p.bottom)
-        last.size = Math.max(last.size, p.size)
-      } else {
-        out.push({ ...p, col })
-      }
+      if (last?.col === col) absorb(last, p, ' ')
+      else out.push({ ...p, col })
     }
     return out
   })
+}
 
-  // 5. Reading order: walk rows top to bottom. Column lines are collected and
-  // emitted column by column whenever a full-width line (or the page end) comes.
-  const ordered: Draft[][] = [] // groups ("bands"), each one column's run of lines
-  let pending = new Map<number, Draft[]>()
+// --- 5. reading order ------------------------------------------------------------------
+// Walk rows top to bottom. Column lines are collected and emitted column by column
+// whenever a full-width line (or the page end) comes. Each group is a "band": one
+// column's run of lines.
+function readingOrder(rows: Draft[][]): Draft[][] {
+  const bands: Draft[][] = []
+  let columns = new Map<number, Draft[]>()
   const flush = (): void => {
-    for (const col of [...pending.keys()].sort((a, b) => a - b)) ordered.push(pending.get(col)!)
-    pending = new Map()
+    for (const col of [...columns.keys()].sort((a, b) => a - b)) bands.push(columns.get(col)!)
+    columns = new Map()
   }
-  for (const row of draftRows) {
+  for (const row of rows) {
     if (row.some((l) => l.col === -1)) {
       flush()
-      ordered.push(row)
-    } else {
-      for (const l of row) {
-        if (!pending.has(l.col)) pending.set(l.col, [])
-        pending.get(l.col)!.push(l)
-      }
+      bands.push(row)
+      continue
+    }
+    for (const l of row) {
+      const column = columns.get(l.col) ?? []
+      column.push(l)
+      columns.set(l.col, column)
     }
   }
   flush()
+  return bands
+}
 
-  // Column extent for each band: the left/right edge most lines share (exact for
-  // justified text), so headers and page numbers in the margin don't widen it.
-  const lines: Line[] = []
-  for (const [block, band] of ordered.entries()) {
-    const maxWidth = Math.max(...band.map((l) => l.right - l.left))
-    const body = band.filter((l) => l.right - l.left >= maxWidth * 0.5)
-    const colLeft = mostCommon(body.map((l) => l.left)) ?? Math.min(...body.map((l) => l.left))
-    const colRight = mostCommon(body.map((l) => l.right)) ?? Math.max(...body.map((l) => l.right))
-    for (const l of band) {
-      const { text, spans } = composeText(l.parts)
-      lines.push({
-        text,
-        spans,
-        size: l.size,
-        left: l.left,
-        right: l.right,
-        top: l.top,
-        bottom: l.bottom,
-        // Lines sticking out of the column (headings in the margin) widen only themselves.
-        colLeft: l.left < colLeft - 1 ? l.left : colLeft,
-        colRight: l.right > colRight + 1 ? l.right : colRight,
-        block,
-        paraStart: false
-      })
-    }
-  }
+/** The band's lines, with the column extent: the left/right edge most lines share
+ *  (exact for justified text), so headers and page numbers in the margin don't widen it. */
+function bandLines(band: Draft[], block: number): Line[] {
+  const maxWidth = Math.max(...band.map((l) => l.right - l.left))
+  const body = band.filter((l) => l.right - l.left >= maxWidth * 0.5)
+  const colLeft = mostCommon(body.map((l) => l.left)) ?? Math.min(...body.map((l) => l.left))
+  const colRight = mostCommon(body.map((l) => l.right)) ?? Math.max(...body.map((l) => l.right))
+  return band.map((l) => ({
+    ...composeText(l.parts),
+    size: l.size,
+    left: l.left,
+    right: l.right,
+    top: l.top,
+    bottom: l.bottom,
+    // Lines sticking out of the column (headings in the margin) widen only themselves.
+    colLeft: l.left < colLeft - 1 ? l.left : colLeft,
+    colRight: l.right > colRight + 1 ? l.right : colRight,
+    block,
+    paraStart: false
+  }))
+}
 
-  // 6. Paragraph starts.
-  const pitches: number[] = []
-  for (let i = 1; i < lines.length; i++) {
-    const d = lines[i].top - lines[i - 1].top
-    if (d > 0 && d < lines[i].size * 3) pitches.push(d)
-  }
-  const pitch = median(pitches) || 14
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]
-    const prev = lines[i - 1]
-    if (!prev || prev.block !== l.block || l.top < prev.top) {
-      l.paraStart = true // first line of the page or of a new column
-      continue
-    }
-    const isIndented = (x: Line): boolean => x.left - x.colLeft > 0.7 * x.size
-    const bigGap = l.top - prev.top > pitch * 1.45
-    const fontChange = Math.abs(l.size - prev.size) > 0.15 * Math.max(l.size, prev.size)
-    // A run of indented lines (code listing, block quote) is one block, even
-    // though its lines are short.
-    const inIndentedBlock = isIndented(l) && isIndented(prev)
-    const indentStart = isIndented(l) && prev.left - prev.colLeft < 0.3 * prev.size
-    const prevShort = prev.right < prev.colRight - 3 * prev.size
-    l.paraStart = bigGap || fontChange || (!inIndentedBlock && (indentStart || prevShort))
-  }
+// --- 6. paragraph starts -----------------------------------------------------------------
 
+/** The usual distance between consecutive lines' tops (for spotting bigger gaps). */
+function linePitch(lines: Line[]): number {
+  const pitches = lines.slice(1).map((l, i) => l.top - lines[i].top).filter((d, i) => d > 0 && d < lines[i + 1].size * 3)
+  return median(pitches) || 14
+}
+
+const isIndented = (x: Line): boolean => x.left - x.colLeft > 0.7 * x.size
+
+/** Does `l` start a paragraph, given the line before it? */
+function startsParagraph(l: Line, prev: Line | undefined, pitch: number): boolean {
+  // First line of the page or of a new column.
+  if (!prev || prev.block !== l.block || l.top < prev.top) return true
+  const bigGap = l.top - prev.top > pitch * 1.45
+  const fontChange = Math.abs(l.size - prev.size) > 0.15 * Math.max(l.size, prev.size)
+  if (bigGap || fontChange) return true
+  // A run of indented lines (code listing, block quote) is one block, even
+  // though its lines are short.
+  if (isIndented(l) && isIndented(prev)) return false
+  const indentStart = isIndented(l) && prev.left - prev.colLeft < 0.3 * prev.size
+  const prevShort = prev.right < prev.colRight - 3 * prev.size
+  return indentStart || prevShort
+}
+
+// --- All steps ------------------------------------------------------------------------------
+export function extractLines(content: TextContent, vp: ViewportLike): PageLines {
+  const rowPieces = toRows(toFragments(content, vp)).map(toPieces)
+  const gutters = findGutters(rowPieces, 0, vp.width)
+  const lines = readingOrder(toDrafts(rowPieces, gutters)).flatMap(bandLines)
+  const pitch = linePitch(lines)
+  lines.forEach((l, i) => (l.paraStart = startsParagraph(l, lines[i - 1], pitch)))
   return { width: vp.width, height: vp.height, lines }
 }

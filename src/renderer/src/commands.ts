@@ -33,32 +33,33 @@ interface InputParts {
   settings: Pick<SettingsPanel, 'singleKeys'>
 }
 
-export function listenForInput(p: InputParts): void {
-  /** What A and N are about: the selected text, else the text above the ruler's paper. */
-  function chosenPlace(): Anchor | null {
-    const selection = window.getSelection()
-    const anchor = (selection && anchorFromSelection(selection)) || (p.rulerControls.on ? p.ruler.currentAnchor() : null)
-    if (anchor) {
-      selection?.removeAllRanges()
-      p.selectionBar.hide()
-    }
-    return anchor
+/** What A and N are about: the selected text, else the text above the ruler's paper. */
+function chosenPlace(p: InputParts): Anchor | null {
+  const selection = window.getSelection()
+  const anchor = (selection && anchorFromSelection(selection)) || (p.rulerControls.on ? p.ruler.currentAnchor() : null)
+  if (anchor) {
+    selection?.removeAllRanges()
+    p.selectionBar.hide()
   }
+  return anchor
+}
 
-  const actions: Record<Action, () => void> = {
+/** What each keyboard action does. */
+function actionsFor(p: InputParts): Record<Action, () => void> {
+  return {
     toggleChat: () => p.aiChat.setOpen(!p.aiChat.isOpen),
     zoomIn: () => p.zoom.by(1),
     zoomOut: () => p.zoom.by(-1),
     fitWidth: () => p.zoom.apply('page-width'),
     // Ask about the chosen place; with none, open the chat (it shows how to ask).
     ask: () => {
-      const anchor = chosenPlace()
+      const anchor = chosenPlace(p)
       if (anchor) p.aiChat.askAbout(anchor)
       else p.aiChat.setOpen(true)
     },
     // A note about the chosen place, else the current page.
     note: () => {
-      p.notes.startNew(chosenPlace() ?? { kind: 'view', pages: [p.currentPage()] })
+      p.notes.startNew(chosenPlace(p) ?? { kind: 'view', pages: [p.currentPage()] })
       p.selectionBar.hide()
     },
     toggleRuler: () => p.rulerControls.toggle(),
@@ -70,44 +71,47 @@ export function listenForInput(p: InputParts): void {
     stepSentence: () => p.rulerControls.update({ step: 'sentence' }),
     stepParagraph: () => p.rulerControls.update({ step: 'paragraph' })
   }
+}
 
-  /** Esc closes the topmost thing: a toolbar menu, the selection bar, then a chat thread. */
-  function escape(): void {
-    if (p.popovers.anyOpen) p.popovers.closeAll()
-    else if (p.selectionBar.isOpen) p.selectionBar.hide()
-    else if (p.aiChat.isOpen && p.aiChat.inThread) p.aiChat.closeThread()
+/** Esc closes the topmost thing: a toolbar menu, the selection bar, then a chat thread. */
+function escape(p: InputParts): void {
+  if (p.popovers.anyOpen) p.popovers.closeAll()
+  else if (p.selectionBar.isOpen) p.selectionBar.hide()
+  else if (p.aiChat.isOpen && p.aiChat.inThread) p.aiChat.closeThread()
+}
+
+/** A click in the book. A plain click never moves the ruler (so selecting text is
+ *  never disturbed); Option/Alt+click does. Clicking a highlight shows its question
+ *  or note (where both overlap, whichever tab is open wins; otherwise the question). */
+function clickInBook(p: InputParts, e: MouseEvent): void {
+  if (e.detail !== 1 || !window.getSelection()?.isCollapsed) return
+  const target = e.target as HTMLElement
+  if (target.closest('a, .annotationLayer section')) return
+  if (e.altKey && p.rulerControls.on) {
+    const page = target.closest<HTMLElement>('.page')?.dataset.pageNumber
+    if (page) void p.ruler.placeAtPoint(e.clientX, e.clientY, Number(page))
+    return
   }
+  const hits = p.highlights.marksAt(e.clientX, e.clientY)
+  const hit = hits.find((h) => p.side.showing(h.source)) ?? hits.find((h) => h.source === 'chat') ?? hits[0]
+  if (hit?.source === 'notes') p.notes.show(hit.id)
+  else if (hit) p.aiChat.showTurn(hit.id)
+}
 
+export function listenForInput(p: InputParts): void {
+  const actions = actionsFor(p)
   listenForKeys({
     active: p.hasBook,
     singleKeys: () => p.settings.singleKeys,
     rulerOn: () => p.rulerControls.on,
-    escape,
+    escape: () => escape(p),
     run: (action) => actions[action]()
   })
-
   // Menu items the UI handles.
   window.readbuddy.onCommand((command) => {
     if (command === 'ai-settings') p.aiChat.openKeyDialog()
     if (command === 'ai-compact') p.aiChat.compactNow()
     if (command === 'notes-export') void p.notes.exportNow()
   })
-
-  // Clicks in the book. A plain click never moves the ruler (so selecting text is
-  // never disturbed); Option/Alt+click does. Clicking a highlight shows its question
-  // or note (where both overlap, whichever tab is open wins; otherwise the question).
-  p.container.addEventListener('click', (e) => {
-    if (e.detail !== 1 || !window.getSelection()?.isCollapsed) return
-    const target = e.target as HTMLElement
-    if (target.closest('a, .annotationLayer section')) return
-    if (e.altKey && p.rulerControls.on) {
-      const page = target.closest<HTMLElement>('.page')?.dataset.pageNumber
-      if (page) p.ruler.placeAtPoint(e.clientX, e.clientY, Number(page))
-      return
-    }
-    const hits = p.highlights.marksAt(e.clientX, e.clientY)
-    const hit = hits.find((h) => p.side.showing(h.source)) ?? hits.find((h) => h.source === 'chat') ?? hits[0]
-    if (hit?.source === 'notes') p.notes.show(hit.id)
-    else if (hit) p.aiChat.showTurn(hit.id)
-  })
+  p.container.addEventListener('click', (e) => clickInBook(p, e))
 }

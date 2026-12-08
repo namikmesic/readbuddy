@@ -51,3 +51,30 @@ test('a failed request shows the error and Retry sends it again', async ({ launc
   await expect(win.locator('.msg-error')).toHaveCount(0)
   expect(fake.asks().length).toBe(2)
 })
+
+test('a question’s place chip goes back to where it was asked', async ({ launch }) => {
+  const { win, errors } = await launch()
+  const page3 = win.locator('.page[data-page-number="3"]')
+  await askAbout(win, KERNEL, 'About the passage')
+  // With nothing selected, a question is about the pages on screen.
+  await win.evaluate(() => {
+    const c = document.getElementById('viewerContainer')!
+    c.scrollTop = (document.querySelector('.page[data-page-number="3"]') as HTMLElement).offsetTop
+  })
+  await expect(win.locator('#context-pill')).toContainText('p. 3')
+  await send(win, 'About this page')
+  await waitForAnswers(win, 2)
+
+  const chips = win.locator('.turn.user .anchor-chip')
+  await expect(chips).toHaveText(['¶ p. 1', /p\. 3/])
+  await win.evaluate(() => (document.getElementById('viewerContainer')!.scrollTop = 1e6))
+  await chips.nth(1).click()
+  await expect(page3).toBeInViewport()
+
+  // A passage chip scrolls to the passage itself, its highlight the active one.
+  const passage = win.locator('.highlight.chat.active').first()
+  await expect(passage).not.toBeInViewport()
+  await chips.first().click()
+  await expect(passage).toBeInViewport()
+  expect(errors).toEqual([])
+})

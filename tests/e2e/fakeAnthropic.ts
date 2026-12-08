@@ -100,6 +100,10 @@ const textBlock = (index: number, text: string, chunk = Infinity): Event[] => {
   ]
 }
 
+/** Did the request carry this API key? (SDK 1.x sends it as a Bearer token, older ones as x-api-key.) */
+const sentKey = (req: IncomingMessage, key: string): boolean =>
+  req.headers['x-api-key'] === key || req.headers['authorization'] === `Bearer ${key}`
+
 export class FakeAnthropic {
   readonly requests: Recorded[] = []
   private server: Server | null = null
@@ -137,18 +141,17 @@ export class FakeAnthropic {
 
   private handle(req: IncomingMessage, res: ServerResponse, raw: string): void {
     const body = raw ? (JSON.parse(raw) as MessagesBody) : null
-    this.requests.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers, body })
-    const url = req.url ?? ''
-    if (req.method === 'GET' && url.startsWith('/v1/models/')) return this.model(req, res)
-    if (req.method !== 'POST' || !url.startsWith('/v1/messages') || !body) return void res.writeHead(404).end()
-    if (body.output_config?.format) return this.summarize(res, body)
-    return this.chat(req, res, body)
+    // Requests an http.Server receives always have a method and URL (only client-side messages don't).
+    const [method, url] = [req.method!, req.url!]
+    this.requests.push({ method, url, headers: req.headers, body })
+    if (method === 'GET' && url.startsWith('/v1/models/')) return this.model(req, res)
+    if (method !== 'POST' || !url.startsWith('/v1/messages') || !body) return void res.writeHead(404).end()
+    return body.output_config?.format ? this.summarize(res, body) : this.chat(req, res, body)
   }
 
   /** The key check in Settings: only GOOD_KEY is accepted (sent as a Bearer token by SDK 1.x). */
   private model(req: IncomingMessage, res: ServerResponse): void {
-    const ok = req.headers['x-api-key'] === GOOD_KEY || req.headers['authorization'] === `Bearer ${GOOD_KEY}`
-    if (!ok) return json(res, 401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } })
+    if (!sentKey(req, GOOD_KEY)) return json(res, 401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } })
     json(res, 200, { type: 'model', id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', created_at: '2026-01-01T00:00:00Z' })
   }
 
@@ -167,22 +170,23 @@ export class FakeAnthropic {
   }
 
   private chat(req: IncomingMessage, res: ServerResponse, body: MessagesBody): void {
-    if (req.headers['x-api-key'] === REVOKED_KEY || req.headers['authorization'] === `Bearer ${REVOKED_KEY}`) {
+    if (sentKey(req, REVOKED_KEY)) {
       return json(res, 401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } })
     }
     const msgs = body.messages
+    // "please fail" in a question: the first request for it fails (for testing Retry).
     if (JSON.stringify(msgs.slice(-1)).includes('please fail') && !this.failed) {
       this.failed = true
       return json(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: 'simulated failure' } })
     }
-    let qi = msgs.length - 1
-    while (qi > 0 && !isQuestion(msgs[qi]!)) qi--
+    const qi = msgs.findLastIndex((m, i) => i === 0 || isQuestion(m))
     const script = textOf(msgs[qi]!).match(/\[\[tools: (.*?)\]\]/s)
     this.answered++
     if (script) return this.toolRound(res, script[1]!.split(' ; '), msgs, qi)
     const text = ANSWERS[(this.answered - 1) % ANSWERS.length]!
-    const first = this.answered === 1
-    sse(res, [start(`msg_${this.answered}`, usage(first ? 0 : 1900, first ? 1900 : 0)), ...textBlock(0, text, 12), ...stop('end_turn')], 40)
+    // The first answer writes the cache; later ones read it.
+    const cache = this.answered === 1 ? usage(0, 1900) : usage(1900, 0)
+    sse(res, [start(`msg_${this.answered}`, cache), ...textBlock(0, text, 12), ...stop('end_turn')], 40)
   }
 
   /** One round of a scripted tool answer: thinking, then either tool calls or the final text. */

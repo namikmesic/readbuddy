@@ -96,51 +96,70 @@ export class HighlightLayer {
   }
 }
 
+/** A rectangle on screen (a DOMRect, or the parts of one we use). */
+interface ScreenRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+/** `r` as fractions of the page it's on (by its center), or null if it's on none. */
+function onPage(r: ScreenRect, pages: { page: number; box: ScreenRect }[]): PageRect | null {
+  const cx = r.left + r.width / 2
+  const cy = r.top + r.height / 2
+  const hit = pages.find(({ box: b }) => cx >= b.left && cx <= b.left + b.width && cy >= b.top && cy <= b.top + b.height)
+  if (!hit) return null
+  const b = hit.box
+  return { page: hit.page, x: (r.left - b.left) / b.width, y: (r.top - b.top) / b.height, w: r.width / b.width, h: r.height / b.height }
+}
+
+/** Same line as `prev`: same page, same height, right after it. */
+const sameLine = (prev: PageRect, r: PageRect): boolean =>
+  prev.page === r.page && Math.abs(prev.y - r.y) < r.h * 0.5 && r.x - (prev.x + prev.w) < 0.02
+
+/** Grow `prev` to cover `r`. */
+function merge(prev: PageRect, r: PageRect): void {
+  const right = Math.max(prev.x + prev.w, r.x + r.w)
+  const bottom = Math.max(prev.y + prev.h, r.y + r.h)
+  prev.x = Math.min(prev.x, r.x)
+  prev.y = Math.min(prev.y, r.y)
+  prev.w = right - prev.x
+  prev.h = bottom - prev.y
+}
+
+/**
+ * A selection's rectangles on screen, as rectangles on pages (fractions of the page
+ * size), one per line: PDF.js splits lines into many spans, which are merged back.
+ * Specks and PDF.js's invisible end-of-content filler (much taller than a line) are dropped.
+ */
+export function selectionRects(clientRects: ScreenRect[], pages: { page: number; box: ScreenRect }[]): PageRect[] {
+  const raw = clientRects.filter((r) => r.width > 1 && r.height > 1)
+  const heights = raw.map((r) => r.height).sort((a, b) => a - b)
+  const typical = heights[Math.floor(heights.length / 2)] ?? 0
+  const rects: PageRect[] = []
+  for (const r of raw.filter((r) => r.height <= typical * 2.5)) {
+    const rect = onPage(r, pages)
+    const prev = rects[rects.length - 1]
+    if (rect && prev && sameLine(prev, rect)) merge(prev, rect)
+    else if (rect) rects.push(rect)
+  }
+  return rects
+}
+
 /** The selected text as an anchor: page, text, and one rectangle per line. */
 export function anchorFromSelection(selection: Selection): Anchor | null {
   if (selection.isCollapsed || selection.rangeCount === 0) return null
   const range = selection.getRangeAt(0)
-  const start = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)
+  const start = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement
   if (!start?.closest('.textLayer')) return null
   const text = selection.toString().replace(/\s+/g, ' ').trim()
   if (!text) return null
-
-  const pages = [...document.querySelectorAll<HTMLElement>('.page[data-page-number]')]
-  const raw = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1)
-  const heights = raw.map((r) => r.height).sort((a, b) => a - b)
-  const typical = heights[Math.floor(heights.length / 2)] ?? 0
-
-  const rects: PageRect[] = []
-  for (const r of raw) {
-    if (r.height > typical * 2.5) continue // PDF.js's invisible end-of-content filler
-    const cx = r.left + r.width / 2
-    const cy = r.top + r.height / 2
-    const page = pages.find((p) => {
-      const b = p.getBoundingClientRect()
-      return cx >= b.left && cx <= b.right && cy >= b.top && cy <= b.bottom
-    })
-    if (!page) continue
-    const b = page.getBoundingClientRect()
-    const rect: PageRect = {
-      page: Number(page.dataset.pageNumber),
-      x: (r.left - b.left) / b.width,
-      y: (r.top - b.top) / b.height,
-      w: r.width / b.width,
-      h: r.height / b.height
-    }
-    // Merge with the previous rectangle when it's the same line (PDF.js splits lines into spans).
-    const prev = rects[rects.length - 1]
-    if (prev && prev.page === rect.page && Math.abs(prev.y - rect.y) < rect.h * 0.5 && rect.x - (prev.x + prev.w) < 0.02) {
-      const right = Math.max(prev.x + prev.w, rect.x + rect.w)
-      const bottom = Math.max(prev.y + prev.h, rect.y + rect.h)
-      prev.x = Math.min(prev.x, rect.x)
-      prev.y = Math.min(prev.y, rect.y)
-      prev.w = right - prev.x
-      prev.h = bottom - prev.y
-    } else {
-      rects.push(rect)
-    }
-  }
+  const pages = [...document.querySelectorAll<HTMLElement>('.page[data-page-number]')].map((p) => ({
+    page: Number(p.dataset.pageNumber),
+    box: p.getBoundingClientRect()
+  }))
+  const rects = selectionRects([...range.getClientRects()], pages)
   if (!rects.length) return null
   return { kind: 'selection', pages: [...new Set(rects.map((r) => r.page))], text, rects }
 }

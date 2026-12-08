@@ -40,7 +40,7 @@ function summarizer(opts: { skip?: string; stop?: string } = {}) {
   return { client: client as unknown as Anthropic, prompts }
 }
 
-describe('compaction', () => {
+describe('compaction: notes per place, recall, merging', () => {
   it('groups by place, merges into existing notes, retires turns, and updates the summary', async () => {
     const bookId = book()
     const q1 = exchange(bookId, passage, 'What is virtual memory?', 'An **illusion** of private memory.')
@@ -77,6 +77,9 @@ describe('compaction', () => {
     expect(again.prompts[0]).toMatch(/<existing_note>\nnote 1 for passage:4:[^\n]*\n<\/existing_note>/)
   })
 
+})
+
+describe('compaction: failures and what is kept', () => {
   it('changes nothing when a note is missing or the summarizer stops early', async () => {
     const bookId = book()
     exchange(bookId, passage, 'Q1', 'A1')

@@ -11,7 +11,6 @@ import { HighlightLayer } from './ai/highlights'
 import { AiChat } from './ai/chat'
 import { BookView, createViewer } from './bookView'
 import { listenForInput } from './commands'
-import { $ } from './dom'
 import { fillIcons } from './icons'
 import { NotesPanel } from './notes/notes'
 import { SidePanel } from './panel'
@@ -26,15 +25,14 @@ applyInitialTheme()
 fillIcons()
 
 // --- The book and what sits on it ---------------------------------------------------
-const container = $<HTMLDivElement>('viewerContainer')
-const viewerEl = $<HTMLDivElement>('viewer')
-const pdf = createViewer(container, viewerEl)
+const pdf = createViewer()
+const { container, viewerEl } = pdf
 const hasBook = (): boolean => book.doc !== null
 const ruler = new ReadingRuler(container, viewerEl, pdf.viewer)
 const rulerControls = new RulerControls(ruler, hasBook)
 const zoom = new ZoomControl(pdf.viewer, container, hasBook)
 const highlights = new HighlightLayer(container, viewerEl, pdf.viewer)
-const book = new BookView(container, pdf, {
+const book = new BookView(pdf, {
   ruler,
   rulerOn: () => rulerControls.on,
   zoom,

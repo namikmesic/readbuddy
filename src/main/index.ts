@@ -114,68 +114,74 @@ function sendCommand(command: string): void {
   mainWindow?.webContents.send(IPC.command, command)
 }
 
+type MenuItem = Electron.MenuItemConstructorOptions
+const separator: MenuItem = { type: 'separator' }
+
+/** AI items: in the app menu on macOS, in File elsewhere. */
+const aiItems = (): MenuItem[] => [
+  { label: 'AI Settings…', click: () => sendCommand('ai-settings') },
+  { label: 'Compact AI Conversation Now', click: () => sendCommand('ai-compact') }
+]
+
+/** macOS's app menu (the one named after the app). */
+const appMenu = (): MenuItem => ({
+  label: app.name,
+  submenu: [
+    { role: 'about' },
+    separator,
+    ...aiItems(),
+    separator,
+    { role: 'services' },
+    separator,
+    { role: 'hide' },
+    { role: 'hideOthers' },
+    { role: 'unhide' },
+    separator,
+    { role: 'quit' }
+  ]
+})
+
+const fileMenu = (isMac: boolean): MenuItem => ({
+  label: 'File',
+  submenu: [
+    { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => showOpenDialog() },
+    { label: 'Export Notes…', click: () => sendCommand('notes-export') },
+    ...(isMac ? [] : aiItems()),
+    separator,
+    isMac ? { role: 'close' } : { role: 'quit' }
+  ]
+})
+
+// No built-in zoom items here on purpose: Cmd +/- zoom the PDF (handled in the UI),
+// not the whole window.
+const viewMenu = (): MenuItem => ({
+  label: 'View',
+  submenu: [
+    {
+      label: 'Appearance',
+      submenu: (['system', 'light', 'dark'] as Theme[]).map((theme) => ({
+        label: { system: 'Match System', light: 'Light', dark: 'Dark' }[theme],
+        type: 'radio' as const,
+        checked: getTheme() === theme,
+        click: () => changeTheme(theme)
+      }))
+    },
+    separator,
+    { role: 'reload' },
+    { role: 'toggleDevTools' },
+    separator,
+    { role: 'togglefullscreen' }
+  ]
+})
+
 function buildMenu(): void {
   const isMac = process.platform === 'darwin'
-  const template: Electron.MenuItemConstructorOptions[] = [
-    ...(isMac
-      ? [
-          {
-            label: app.name,
-            submenu: [
-              { role: 'about' as const },
-              { type: 'separator' as const },
-              { label: 'AI Settings…', click: () => sendCommand('ai-settings') },
-              { label: 'Compact AI Conversation Now', click: () => sendCommand('ai-compact') },
-              { type: 'separator' as const },
-              { role: 'services' as const },
-              { type: 'separator' as const },
-              { role: 'hide' as const },
-              { role: 'hideOthers' as const },
-              { role: 'unhide' as const },
-              { type: 'separator' as const },
-              { role: 'quit' as const }
-            ]
-          }
-        ]
-      : []),
-    {
-      label: 'File',
-      submenu: [
-        { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => showOpenDialog() },
-        { label: 'Export Notes…', click: () => sendCommand('notes-export') },
-        ...(isMac
-          ? []
-          : [
-              { label: 'AI Settings…', click: () => sendCommand('ai-settings') },
-              { label: 'Compact AI Conversation Now', click: () => sendCommand('ai-compact') }
-            ]),
-        { type: 'separator' },
-        isMac ? { role: 'close' } : { role: 'quit' }
-      ]
-    },
+  const template: MenuItem[] = [
+    ...(isMac ? [appMenu()] : []),
+    fileMenu(isMac),
     // Needed on macOS for Cmd+C / Cmd+A to work in the text layer.
     { role: 'editMenu' },
-    {
-      label: 'View',
-      // No built-in zoom items here on purpose: Cmd +/- zoom the PDF (handled in the UI),
-      // not the whole window.
-      submenu: [
-        {
-          label: 'Appearance',
-          submenu: (['system', 'light', 'dark'] as Theme[]).map((theme) => ({
-            label: { system: 'Match System', light: 'Light', dark: 'Dark' }[theme],
-            type: 'radio' as const,
-            checked: getTheme() === theme,
-            click: () => changeTheme(theme)
-          }))
-        },
-        { type: 'separator' },
-        { role: 'reload' },
-        { role: 'toggleDevTools' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' }
-      ]
-    },
+    viewMenu(),
     { role: 'windowMenu' }
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
