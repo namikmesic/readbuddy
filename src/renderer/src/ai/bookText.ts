@@ -5,6 +5,7 @@
 // fragment order.
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import type { AskRequest } from '../../../shared/api'
 import { extractLines } from '../ruler/lines'
 
 interface OutlineEntry {
@@ -34,6 +35,12 @@ export class BookText {
       text.catch(() => this.pages.delete(page))
     }
     return text
+  }
+
+  /** What goes along with a question: the text of `pages`, and the chapter it was asked in (at page `at`). */
+  async forQuestion(pages: number[], at: number): Promise<{ pages: AskRequest['pages']; chapter: string | undefined }> {
+    const [texts, chapter] = await Promise.all([Promise.all(pages.map((page) => this.pageText(page))), this.chapter(at)])
+    return { pages: pages.map((page, i) => ({ page, text: texts[i] })), chapter }
   }
 
   /** "Chapter › Section" for a page, from the PDF's table of contents (if it has one). */

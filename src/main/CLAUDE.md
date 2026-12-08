@@ -14,7 +14,7 @@ the SQLite database. The UI reaches it only through IPC (handlers in `index.ts`)
 | `memory.ts` | compaction into per-anchor notes, the recall hook | `recallFor`, `memoryBlock`, `selectForAuto/Manual`, `compactExchanges`, `sessionSummary`, `anchorKey` |
 | `readerNotes.ts` | the reader's own notes/to-dos: CRUD (soft delete), authorship, which ones go with a question, search, Undo helpers, Markdown export | `list`, `get`, `add`, `update`, `remove`, `restore`, `find`, `revert`, `undelete`, `includeFor`, `notesBlock`, `toMarkdown` |
 | `noteTools.ts` | Claude's note tools: definitions (`NOTE_TOOLS`), input validation, running one (`runTool`, with a summary for the reader), Undo of a change (`undoChange`) | `NOTE_TOOLS`, `runTool`, `runningLabel`, `undoChange` |
-| `db.ts` | opens `readbuddy.db`, runs migrations | `getDb` |
+| `db.ts` | opens `readbuddy.db`, runs migrations, transactions | `getDb`, `inTransaction` |
 
 Layering: `index.ts` → `ai.ts` → `noteTools.ts` → `session.ts` / `memory.ts` / `readerNotes.ts` → `db.ts`. `session` and
 `memory` never call Claude; `memory.compactExchanges` receives a client from `ai.ts`.
@@ -37,8 +37,9 @@ Layering: `index.ts` → `ai.ts` → `noteTools.ts` → `session.ts` / `memory.t
    return `AskStarted` right away. The answer streams back as `AiEvent`s.
 6. `stream()`: system prompt + book title, `session.apiMessages` (running summary first,
    then live turns), adaptive thinking, medium effort, top-level `cache_control`,
-   server-side refusal fallback. `finish()` writes the answer once. A request is
-   registered in `running` before the first await, so Stop always works.
+   server-side refusal fallback. One `Answer` object follows the answer being written
+   (text, tool rounds, steps, changes) and writes it to the database once (`finish`).
+   A request is registered in `running` before the first await, so Stop always works.
 7. If the prompt (input + cache read + cache write tokens) passed `COMPACT_AT_TOKENS`,
    start `compact(…, 'auto', thread)`.
 
@@ -51,7 +52,7 @@ all results in **one** user message, request again. At most `MAX_TOOL_ROUNDS`.
 
 - **History is built once per answer** (`apiMessages` before the loop), so every round
   sends the same prefix even if a compaction lands meanwhile.
-- **Two copies of the rounds:** `live` keeps thinking blocks (Claude needs them back
+- **Two copies of the rounds** (in `Answer`): `live` keeps thinking blocks (Claude needs them back
   mid-loop; they're bound to the exact prefix), `stored` drops them. `stored` is saved
   to `turns.blocks` after every round and replayed by `apiMessages` from then on. Dropping
   *all* thinking from finished answers is allowed by the history check and identical on
@@ -130,8 +131,8 @@ nothing depends on them matching.
   `kind="follow-up"` for the summarizer.
 - Exchanges are built per conversation: an answer belongs to the latest question *with the
   same `thread_id`* (threads interleave with the main conversation by id).
-- All writes (notes upsert, `in_window = 0`, summary) happen in one transaction; if any
-  group's note is missing, nothing changes.
+- All writes (notes upsert, `in_window = 0`, summary) happen in one transaction
+  (`db.inTransaction`); if any group's note is missing, nothing changes.
 - `ai.compact` holds a per-book lock (`compacting`), taken before any await.
 
 ## Database (`db.ts`)
@@ -156,6 +157,8 @@ Books are identified by the PDF's fingerprint (`bookId`), not by path.
   `pendingBooks` and sent once the page reports `rendererReady`. `windowReady` resets on reload.
 - Recent books (start screen): `openBook` adds the path (`addRecent`, max 6). `IPC.recentOpen` only
   opens a path that's already on that list (`isRecent`), so the page can't open arbitrary files.
+- The menu is built from small parts (`appMenu`, `fileMenu`, `viewMenu`, `aiItems`: on macOS
+  the AI items sit in the app menu, elsewhere in File).
 - Menu items that the UI handles go out as `IPC.command` strings (`'ai-settings'`, `'ai-compact'`, `'notes-export'`).
 
 ## Gotchas

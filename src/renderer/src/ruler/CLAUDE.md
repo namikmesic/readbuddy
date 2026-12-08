@@ -7,8 +7,18 @@ or paragraph. Three layers, each usable on its own:
 PDF.js getTextContent()
   └─ lines.ts   extractLines()  → PageLines { width, height, lines: Line[] }   pure geometry, no DOM
        └─ units.ts  buildUnits(pageLines, mode) → Unit[]                         pure, no DOM
-            └─ ruler.ts  ReadingRuler: cursor, stepping, drawing, scrolling      DOM + animation
+            └─ ruler.ts  ReadingRuler: the cursor; drawing and scrolling to follow it
 ```
+
+`ruler.ts` is put together from smaller parts:
+
+| File | What it does | DOM? |
+|---|---|---|
+| `position.ts` | the cursor (`{ page, unit }`) as page geometry: `findUnit` (saved position → unit), `stepFrom` (next/previous unit or paragraph, across pages), `lineAt` (closest line to a point), `unitRects`, `paperBox` (where the paper goes, in px) | no, unit-tested |
+| `pageUnits.ts` | `PageUnits`: loads and caches each page's lines and units for the current step mode (async, with sync peeks) | no |
+| `placement.ts` | `Placement`: cursor ↔ screen. The paper's box in the scroll container (`paper`), on screen / above / below (`where`, pure `whereIs`), the first unit at the top of the view, the unit under a click | yes |
+| `motion.ts` | `Motion`: animates the paper and the page scroll on one clock; tells our scrolling from the reader's (`ours`, `readerScrolled`). Pure `scrollTarget` decides where to scroll | yes (`scrollTarget` tested) |
+| `veils.ts` | `Veils`: the frosted pieces, one per nearby page, each a blurred copy of the page canvas | yes |
 
 `lines.ts` is also reused by `ai/bookText.ts` to give Claude page text in reading order.
 It's the place to build book indexing (chunks for retrieval) on top of.
@@ -38,23 +48,25 @@ previous line; indented runs like code stay one block).
 
 - **Cursor** = `{ page, unit }`; units depend on the step mode. The saved form is
   `RulerPosition { page, index (line), x }`, which survives mode switches (`findUnit`).
-- **All moves are queued** (`enqueue`) because loading a page's lines is async. A step
+- **All moves are queued** (`enqueue`: `move(dir, 'step' | 'paragraph')`, `goTo`,
+  `placeAtView`, `placeAtPoint`) because loading a page's lines is async. A step
   that finishes after the step mode changed is dropped.
 - **The paper spans whole lines and the full page width.** Its edge sits under the last
   line of the current unit. A step that wouldn't move the edge (sentence ends on the
   same line) is skipped.
 - **Drawing:** one `.ruler-layer` in the scroll container. Each nearby page gets a
-  `.ruler-veil` holding a **blurred copy of the page canvas**. The copy is made once per
-  (canvas, blur) and cached in `blurred`; far pages are evicted in `writeWindow`. Roles
+  `.ruler-veil` holding a **blurred copy of the page canvas** (`Veils`). The copy is made
+  once per (canvas, blur) and cached; far pages are evicted in `Veils.write`. Roles
   by reading order: pages before the current one are sharp, the current page is masked
   from the paper edge down (`--y1`), later pages are fully frosted.
-- **Motion:** the paper and the page scroll are animated by **one clock** (`anim`,
-  `runAnimation`). In "fixed" mode both move the same distance with the same easing, so
-  the edge holds still on screen. `rebaseAnimation` retargets mid-move.
-- **User vs our scrolling:** `autoScrollUntil` marks our own scrolls; anything else sets
-  `userScrolled`, and the next step restarts from what's on screen.
+- **Motion:** the paper and the page scroll are animated by **one clock** (`Motion`). In
+  "fixed" mode both move the same distance with the same easing, so the edge holds still
+  on screen. A new move mid-way restarts the clock from where everything is.
+- **Reader vs our scrolling:** `Motion.claimScroll` marks our own scrolls (`ours`); any
+  other scroll sets `Motion.readerScrolled`, and the next step restarts from what's on
+  screen. Moving the ruler clears it.
 - `afterLayoutChange()` must be called after zoom/spread changes; `pageRendered(n)` after
   PDF.js redraws a page.
 
 Performance traps: never re-blur per frame (the copy cache is the whole trick), and
-keep per-frame work in `writeWindow` to transforms and CSS variables.
+keep per-frame work (`Veils.write`) to transforms and CSS variables.

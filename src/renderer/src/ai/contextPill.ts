@@ -7,7 +7,7 @@ import type { Anchor } from '../../../shared/api'
 import { icon } from '../icons'
 import { pageLabel } from './places'
 
-interface PillState {
+export interface PillState {
   inThread: boolean
   /** The passage is the one just asked about, kept for a follow-up. */
   kept: boolean

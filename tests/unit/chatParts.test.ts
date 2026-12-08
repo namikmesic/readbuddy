@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Anchor, NoteChange, ToolStep, Turn } from '../../src/shared/api'
-import { pageLabel, pagesToOffer, passageMarks, samePlace } from '../../src/renderer/src/ai/places'
+import { goToPlace, pageLabel, pagesToOffer, passageMarks, samePlace } from '../../src/renderer/src/ai/places'
 import { answerParts, changeLabel, changeLines } from '../../src/renderer/src/ai/steps'
 
 const passage = (pages: number[], text = 'the text', rects = [{ page: pages[0], x: 0, y: 0, w: 1, h: 0.1 }]): Anchor => ({ kind: 'selection', pages, text, rects })
@@ -38,6 +38,16 @@ describe('places', () => {
       { id: 5, role: 'user', text: 'q4', anchor: passage([3], 'x', []), createdAt: 0, inWindow: true }
     ] as Turn[]
     expect(passageMarks(turns)).toEqual([{ id: 1, rects: a.kind === 'selection' ? a.rects : [] }])
+  })
+
+  it('goToPlace: the passage where it is laid out, else its first page', () => {
+    const went: string[] = []
+    const book = { scrollToContentY: (y: number) => went.push(`y ${y}`), goToPage: (p: number) => went.push(`page ${p}`) }
+    goToPlace(passage([7, 6]), () => 420, book) // laid out: scroll to it
+    goToPlace(passage([7, 6]), () => null, book) // page not rendered yet: its first page
+    goToPlace(view([5, 4]), () => 1, book) // pages: the first of them
+    goToPlace(passage([3], 'x', []), () => 1, book) // no rects to find
+    expect(went).toEqual(['y 420', 'page 6', 'page 4', 'page 3'])
   })
 })
 

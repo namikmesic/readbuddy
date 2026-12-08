@@ -12,7 +12,7 @@ import { pageLabel } from './places'
 import { answerParts, changeLabel, changeLines, noteGone } from './steps'
 
 /** What clicks in a turn do. */
-interface TurnActions {
+export interface TurnActions {
   /** Show one of the reader's notes. */
   showNote(id: number): void
   /** Go to the place a question was asked about. */

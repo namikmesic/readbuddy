@@ -8,7 +8,15 @@ everything outside the page goes through `window.readbuddy` (see `src/shared/api
 | Path | Responsibility |
 |---|---|
 | `index.html` | all static markup: toolbar (the labelled `.ask-button` is the main action), popovers (`#display-panel` page layout, `#ruler-panel`, `#settings-panel` appearance + API key + single-key shortcuts), start screen `#empty` (Open, `#recent`, feature cards), the side panel `#ai-panel` (`#panel-tabs`, `#chat-view` with `#ai-setup` / `#ai-start` empty states and `#sr-status`, `#notes-view`), `#ask-popover` (Ask / Note), `#key-dialog`, CSP |
-| `src/main.ts` | composition root: creates the viewer, ruler, highlights, side panel, chat and notes; wires toolbar, popovers, keyboard, clicks, restore |
+| `src/main.ts` | composition root: builds each component and hands it what it needs from the others. No behaviour of its own |
+| `src/bookView.ts` | `createViewer()` (PDF.js viewer on `#viewerContainer` / `#viewer`) and `BookView`: the open book: opening, page number box, saving and restoring the place, zoom and layout restore, back-to-ruler button |
+| `src/commands.ts` | `listenForInput`: keyboard shortcuts, clicks in the book (Alt+click, highlights), menu commands from the backend |
+| `src/keyboard.ts` | the shortcut tables (which key does what, and when keys are ignored); `commands.ts` supplies the actions |
+| `src/toolbar.ts` | theme on first paint, `Popovers` (one open at a time), `DisplayChoices` (page layout), `SettingsPanel` |
+| `src/rulerControls.ts` | the ruler's toolbar button and settings panel |
+| `src/selectionBar.ts` | the Ask / Note bar that follows a selection |
+| `src/startScreen.ts` | the start screen: Open, recent books |
+| `src/dom.ts` | `$()` by id, segmented-button helpers |
 | `src/panel.ts` | `SidePanel`: the right-hand panel's frame: tabs (`'chat' \| 'notes'`), open/close, resizing. `onChange` listeners |
 | `src/styles.css` | layout, theme tokens (`light-dark()`, `[data-theme]`), components |
 | `src/zoom.ts` | fit-width / fit-page from the book's *typical* page size (not page 1) |
@@ -24,9 +32,13 @@ Components take only what they need through small interfaces, not the whole app:
 
 - `ReadingRuler(container, viewerEl, viewer)` and `HighlightLayer(container, viewerEl, viewer)`
   use a `ViewerLike` (just `getPageView`, `currentPageNumber`).
-- `AiChat(highlights, host, side)` gets a `ChatHost`: `visiblePages()`, `scrollToContentY()`, `goToPage()`, `showNote()`.
-- `NotesPanel(highlights, host, side)` gets a `NotesHost`: `scrollToContentY()`, `goToPage()`, `askAbout()`.
-- Both share the `SidePanel` (each owns one tab) and one `BookText` per book (created in `openBook`).
+- `AiChat(highlights, book, notes, side)` uses a `Pick<BookView, …>` (`visiblePages`,
+  `scrollToContentY`, `goToPage`, `onScroll`) and a `Pick<NotesPanel, 'show' | 'refresh'>`.
+- `NotesPanel(highlights, book, askAbout, side)` uses `scrollToContentY` / `goToPage` of the book.
+- Both share the `SidePanel` (each owns one tab) and one `BookText` per book (created in
+  `BookView`'s `opened` callback in `main.ts`).
+- Narrow types are `Pick<Class, 'member' | …>` rather than hand-written interfaces: it says
+  exactly which members are used, and fallow can see that those members are used.
 - Callbacks go out as properties or listeners: `ruler.onMove`, `ruler.onVisibility`, `side.onChange(…)`.
 
 To add a component, follow the same pattern: construct it in `main.ts`, pass a narrow

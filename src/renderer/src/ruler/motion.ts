@@ -26,6 +26,9 @@ export class Motion {
   private clock: Clock | null = null
   /** Scrolling before this time is ours, not the reader's. */
   private oursUntil = 0
+  /** The reader scrolled the book themselves since we last set this back to false
+   *  (i.e. since the ruler last moved). */
+  readerScrolled = false
 
   /**
    * `frame`: draw the paper where it is now (every animation frame).
@@ -35,7 +38,13 @@ export class Motion {
     private readonly container: HTMLElement,
     private readonly frame: () => void,
     private readonly settled: () => void
-  ) {}
+  ) {
+    container.addEventListener('scroll', () => {
+      if (!this.ours) this.readerScrolled = true
+    })
+    // The reader grabbing the wheel/trackpad cancels our scroll animation.
+    container.addEventListener('wheel', () => this.stopScroll(), { passive: true })
+  }
 
   /** Is the scrolling happening now ours? */
   get ours(): boolean {
@@ -74,7 +83,7 @@ export class Motion {
   }
 
   /** The reader grabbed the wheel/trackpad: stop scrolling for them (the paper may finish). */
-  stopScroll(): void {
+  private stopScroll(): void {
     if (this.clock) this.clock.scroll = undefined
   }
 

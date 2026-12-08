@@ -44,3 +44,17 @@ export function passageMarks(turns: Turn[]): { id: number; rects: PageRect[] }[]
   }
   return marks
 }
+
+/** Where a laid-out passage starts, in the book's scroll coordinates (HighlightLayer.topOf). */
+type FindTop = (rects: PageRect[]) => number | null
+
+/** Go to a place in the book: the passage itself when its page is laid out, else its first page. */
+export function goToPlace(
+  anchor: Anchor,
+  topOf: FindTop,
+  book: { scrollToContentY(y: number): void; goToPage(page: number): void }
+): void {
+  const y = anchor.rects?.length ? topOf(anchor.rects) : null
+  if (y !== null) book.scrollToContentY(y)
+  else book.goToPage(Math.min(...anchor.pages))
+}

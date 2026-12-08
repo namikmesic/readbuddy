@@ -1,4 +1,4 @@
-// Keyboard shortcuts, as tables: which key does what. main.ts supplies the actions.
+// Keyboard shortcuts, as tables: which key does what. commands.ts supplies the actions.
 //
 // Rules (see src/renderer/CLAUDE.md, "Input rules"):
 //   - Cmd/Ctrl shortcuts always work (with a book open).

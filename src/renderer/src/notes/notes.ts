@@ -13,6 +13,7 @@
 import type { Anchor, PageRect, ReaderNote } from '../../../shared/api'
 import type { BookText } from '../ai/bookText'
 import type { HighlightLayer } from '../ai/highlights'
+import { goToPlace } from '../ai/places'
 import type { BookView } from '../bookView'
 import { icon } from '../icons'
 import type { SidePanel } from '../panel'
@@ -412,8 +413,6 @@ export class NotesPanel {
   private jumpTo(note: ReaderNote): void {
     this.active = note.id
     this.render()
-    const y = note.anchor.rects?.length ? this.highlights.topOf(note.anchor.rects) : null
-    if (y !== null) this.book.scrollToContentY(y)
-    else this.book.goToPage(Math.min(...note.anchor.pages))
+    goToPlace(note.anchor, (rects) => this.highlights.topOf(rects), this.book)
   }
 }

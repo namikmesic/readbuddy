@@ -6,8 +6,17 @@ decides what Claude actually gets. No API key or Claude calls here.
 
 | File | Responsibility |
 |---|---|
-| `chat.ts` | `AiChat`: the per-book conversation UI (main + side threads), composer, streaming, memory status, key dialog. Lives in the side panel's chat tab (`SidePanel`, `src/panel.ts`) |
-| `highlights.ts` | `HighlightLayer` (draws highlights per source, `'chat'` yellow / `'notes'` green; hit-tests clicks) and `anchorFromSelection` |
+| `chat.ts` | `AiChat`: the per-book conversation (main + side threads): its state, sending, the backend's events. Lives in the side panel's chat tab (`SidePanel`, `src/panel.ts`) and puts the parts below together |
+| `chatList.ts` | `ChatList`: draws the conversation on screen (thread head, memory divider, thread links), and redraws the streaming answer once per frame |
+| `turnView.ts` | `TurnView`: one turn: a question (chips, quote) or an answer (Markdown, tool steps, change cards, errors). Caches rendered Markdown |
+| `composer.ts` | `Composer`: the input, the context pill above it (`contextPill.ts`), Send/Stop, Enter/Esc |
+| `chatStatus.ts` | `ChatStatus`: the status line (memory, errors) and screen-reader announcements (`#sr-status`) |
+| `keySetup.ts` | `KeySetup`: the API key: the inline setup in the empty panel, the dialog, a question waiting for a key |
+| `nextPlace.ts` | `NextPlace`: what the next question is about (a chosen passage, the one kept after asking, or the pages on screen). No DOM |
+| `conversation.ts` | rules over a book's turns: which turns a thread has, its root's answer, follow-up counts, Retry's exchange, new and finished turns. No DOM |
+| `places.ts` | page labels, same-place checks, which pages go with a question, passage highlights, `goToPlace`. No DOM |
+| `steps.ts` | splitting an answer at its tool steps; change-card labels. No DOM |
+| `highlights.ts` | `HighlightLayer` (draws highlights per source, `'chat'` yellow / `'notes'` green; hit-tests clicks) and `anchorFromSelection` (`selectionRects` is pure) |
 | `bookText.ts` | `BookText`: page text in reading order (via `ruler/lines.ts`), chapter name from the PDF outline |
 | `markdown.ts` | `renderMarkdown`: marked + DOMPurify, raw HTML shown as text, links open externally |
 
@@ -16,18 +25,18 @@ decides what Claude actually gets. No API key or Claude calls here.
 - `anchorFromSelection(selection)`: `kind: 'selection'`, the text, pages, and one
   `PageRect` (fractions of the page) per line.
 - `ReadingRuler.currentAnchor()`: same shape, from the unit under the ruler (A key).
-- With nothing chosen, `AiChat.currentAnchor()` is `kind: 'view'` with `host.visiblePages()` (max 3).
+- With nothing chosen, `AiChat.currentAnchor()` is `kind: 'view'` with the book's `visiblePages()` (max 3).
 - The pill above the input always shows the anchor the next question will use.
-- After a main-conversation question about a passage, that passage stays `pending` with
-  `pendingKept` (pill: "Still on ¶ p. 12"), so a quick follow-up keeps it. `currentAnchor()`
+- After a main-conversation question about a passage, that passage stays kept
+  (`NextPlace.kept`, pill: "Still on ¶ p. 12"), so a quick follow-up keeps it. `NextPlace.current()`
   drops it once none of its pages is on screen; `askAbout` and the × also clear it.
 
 ## Side threads
 
 - `this.turns` holds every turn of the book; `this.thread` is the open thread's root id
-  (null = main). `conversation()` is the turns on screen; use it (not `this.turns`) for
-  anything per-conversation (retry, "last turn" checks).
-- Main view: under each answered question, `threadLink` ("Reply in thread" / "N follow-ups").
+  (null = main). `turnsOf(turns, thread)` is the conversation on screen; use it (not
+  `this.turns`) for anything per-conversation (retry, "last turn" checks).
+- Main view: under each answered question, a thread link ("Reply in thread" / "N follow-ups", `ChatList`).
 - Thread view: `#thread-bar` (Back, title), the root question and answer (`.thread-root`), a
   divider, then the follow-ups. Follow-ups whose anchor equals the root's don't repeat
   the chip and quote.
@@ -63,9 +72,10 @@ memory `done`, only the `inWindow` flags are refreshed in place. Don't replace
 
 ## Rendering
 
-- `render()` redraws the list; answers' Markdown is cached per turn (`rendered`) and
-  cloned, so redraws don't re-parse. While streaming, `queueStreamRender` redraws only
-  the streaming answer, once per frame.
+- `AiChat.render()` redraws: the list (`ChatList.draw`), the empty state, the highlights and
+  Send/Stop. Answers' Markdown is cached per turn (`TurnView`, `rendered`) and cloned, so
+  redraws don't re-parse. While streaming, `ChatList.queueStreamFrame` redraws only the
+  streaming answer, once per frame.
 - Compacted turns (`inWindow: false`) stay visible above a divider (not faded: that broke contrast).
 - User turns show chips: memory (notes recalled) and anchor (jumps to the place), then the
   selected passage as a quote (3 lines, click to expand), then the question.
@@ -73,24 +83,24 @@ memory `done`, only the `inWindow` flags are refreshed in place. Don't replace
   questions are the starters in the empty panel (`#ai-start`), sent as typed text with
   the current anchor. (`turns.action` remains in the DB for questions from older versions.)
 - **Empty panel:** `hasKey` (from `ai.hasKey()`, refreshed when the tab opens and after the key
-  changes) picks `#ai-setup` (no key: paste the key inline, `setUpEmpty`) or `#ai-start`
+  changes) picks `#ai-setup` (no key: paste the key inline, `KeySetup`) or `#ai-start`
   (starters). Asking without a key while the setup shows doesn't open the dialog: the question
   stays in the input, `afterKey` sends it once Connect works. The dialog is the fallback
   (existing conversation, `needsKey` errors, Settings).
 - **Screen readers:** `#chat-messages` is `role="log"` with `aria-live="off"` (it's redrawn per
-  frame while streaming). `announce()` writes to `#sr-status`; `announceAnswer` reads the
-  finished answer once (first 1200 characters).
+  frame while streaming). `ChatStatus.announce()` writes to `#sr-status`; `announceAnswer` reads
+  the finished answer once (first 1200 characters).
 - Highlights: one per distinct passage (deduplicated by rects), set with `setMarks('chat', …)`;
   clicking one calls `showTurn`.
 - Questions that carried the reader's own notes show a `notes-chip` ("your notes · 2",
-  `Turn.readerNotes`); clicking it calls `host.showNote`.
+  `Turn.readerNotes`); clicking it shows the note (`NotesPanel.show`).
 - Model output is untrusted: always go through `renderMarkdown`, never `innerHTML`.
 - **Tool steps** (`Turn.toolSteps`, live via the `steps` event, which replaces the list):
   `fillAnswer` splits the text at each step's `at` and puts the steps between the parts
   (consecutive steps share a `.tool-steps` group; Markdown is cached per part,
   `rendered` keyed `turnId:start`). A step with `change` is a `.note-change` card: what
-  happened, the place chip (`host.showNote`), old text struck through / new text (plain
-  `textContent`), Undo (`ai.undoNoteChange`, then `host.notesChanged` so the Notes tab
+  happened, the place chip (shows the note), old text struck through / new text (plain
+  `textContent`), Undo (`ai.undoNoteChange`, then `NotesPanel.refresh` so the Notes tab
   reloads). Other steps (searches, no-op updates, errors) are one quiet `.tool-step` line,
   a `<details>` when there's `detail`; `openSteps` keeps expanded ones open across the
   per-frame redraws. `running` steps pulse and are dropped when the answer ends.

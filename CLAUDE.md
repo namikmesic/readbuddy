@@ -75,16 +75,30 @@ shared             src/shared/api.ts   types + IPC channel names used by both si
 npm install            # also downloads the Electron binary
 npm run dev            # live reload
 npm start -- some.pdf  # build, then open a file
-npm run typecheck      # both tsconfigs (node side and web side)
+npm run typecheck      # three tsconfigs: node side, web side, tests
 npm run build          # production build into out/
+npm test               # unit tests (Vitest, tests/unit/)
+npm run test:e2e       # end-to-end tests (Playwright + Electron, tests/e2e/); builds first
+xvfb-run -a npm run coverage   # both suites with coverage → coverage/coverage-final.json
+npx fallow             # code health (reads that coverage for CRAP scores)
 ```
 
-**Verify a change** with at least `npm run typecheck` and `npm run build`. There's no unit
-test suite in the repo yet. Behaviour was tested with Playwright's `_electron` driver
-(run under `xvfb-run` on Linux) against a fake Anthropic server: point the app at it
-with `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` and `ANTHROPIC_API_KEY=<anything>`.
-Playwright finds the Electron binary at `node_modules/electron/dist/electron`. Pass
-`--user-data-dir=<tmp>` so tests don't touch real data.
+**Verify a change** with `npm run typecheck`, `npm test` and `npm run test:e2e` (under
+`xvfb-run -a` on Linux without a display), then `npx fallow`.
+
+- **Unit tests** cover the pure modules (no DOM, no Electron): text → lines → units,
+  ruler positions and scrolling, chat places/turns/steps, highlights' rects, zoom, and the
+  backend's session, memory, reader notes and note tools (on a temporary SQLite database;
+  `tests/unit/electronStub.ts` stands in for Electron). Keep logic you want to test out of
+  modules that import `markdown.ts` (DOMPurify needs a real DOM).
+- **End-to-end tests** drive the built app with Playwright's `_electron` driver against a
+  fake Anthropic server (`tests/e2e/fakeAnthropic.ts`): `ANTHROPIC_BASE_URL` points the app
+  at it, each test gets its own `--user-data-dir`. Long tests are named steps (`test.step`).
+  A question containing `[[tools: …]]` scripts the fake's tool calls (see the fake).
+- **fallow** (`.fallowrc.json`) also enforces the process boundaries (renderer, main,
+  preload only share `src/shared`) and house rules (`fallow-rules.json`: no Node in the
+  renderer, no HTML injection, the API key stays in `ai.ts`). Fix findings for real:
+  no suppressions or raised thresholds.
 
 Dev-only knobs: `READBUDDY_COMPACT_AT` (tokens before auto-compaction, default 100000),
 `READBUDDY_KEEP_CHARS` (how much recent conversation compaction keeps live).

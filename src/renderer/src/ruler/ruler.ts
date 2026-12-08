@@ -9,15 +9,17 @@
 //
 // The paper always spans whole lines: it starts under the last line of the current
 // unit, even if the next sentence begins on that line. Which unit comes next is
-// position.ts; loading a page's lines and units is pageUnits.ts. This file is the
-// cursor, and turning it into pixels and motion.
+// position.ts; loading a page's lines and units is pageUnits.ts; where things are on
+// screen is placement.ts; the paper's motion is motion.ts and its frosted pieces
+// veils.ts. This file is the cursor: moving it, and drawing and scrolling to follow it.
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { Anchor } from '../../../shared/api'
 import { PageUnits } from './pageUnits'
 import { Motion, scrollTarget } from './motion'
-import { findUnit, lineAt, paperBox, stepFrom, unitRects, type Cursor } from './position'
-import type { StepMode, Unit } from './units'
+import { Placement } from './placement'
+import { findUnit, stepFrom, unitRects, type Cursor } from './position'
+import type { StepMode } from './units'
 import { Veils, type ViewerLike } from './veils'
 
 export interface RulerSettings {
@@ -53,12 +55,11 @@ export interface RulerPosition {
 
 export class ReadingRuler {
   private readonly text = new PageUnits(() => this.settings.step)
+  private readonly place: Placement
   private cur: Cursor | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private settings: RulerSettings = { ...DEFAULT_RULER }
 
-  /** The reader scrolled away from the ruler (not our own scrolling). */
-  private userScrolled = false
   private scrollCheck = 0
 
   private readonly layer = document.createElement('div')
@@ -76,27 +77,22 @@ export class ReadingRuler {
     private readonly viewerEl: HTMLDivElement,
     private readonly viewer: ViewerLike
   ) {
+    this.place = new Placement(container, viewer, this.text)
     this.layer.className = 'ruler-layer'
     this.layer.hidden = true
     container.append(this.layer)
     this.veils = new Veils(this.layer, container, viewer)
     this.motion = new Motion(container, () => this.writeWindow(), () => this.reportVisibility())
 
+    // Pages coming into view need their frosted piece.
     container.addEventListener('scroll', () => {
-      // Tell our own auto-scrolling apart from the user scrolling away.
-      if (!this.motion.ours) this.userScrolled = true
-      // Pages coming into view need their frosted piece.
-      if (!this.scrollCheck) {
-        this.scrollCheck = requestAnimationFrame(() => {
-          this.scrollCheck = 0
-          this.measurePages()
-          this.writeWindow()
-          this.reportVisibility()
-        })
-      }
+      this.scrollCheck ||= requestAnimationFrame(() => {
+        this.scrollCheck = 0
+        this.measurePages()
+        this.writeWindow()
+        this.reportVisibility()
+      })
     })
-    // The user grabbing the wheel/trackpad cancels our scroll animation.
-    container.addEventListener('wheel', () => this.motion.stopScroll(), { passive: true })
 
     // Zoom, window resize, spreads: page sizes change, so redraw (without gliding).
     const ro = new ResizeObserver(() => this.draw(false))
@@ -115,7 +111,7 @@ export class ReadingRuler {
 
   /** The reading position, in a form that survives switching sentence/line mode. */
   get position(): RulerPosition | null {
-    const row = this.cur && this.unitAt(this.cur)?.rows[0]
+    const row = this.cur && this.place.unitAt(this.cur)?.rows[0]
     return this.cur && row ? { page: this.cur.page, index: row.line, x: Math.round(row.x0) } : null
   }
 
@@ -139,7 +135,7 @@ export class ReadingRuler {
   currentAnchor(): Anchor | null {
     const cur = this.cur
     const pl = cur && this.text.linesSync(cur.page)
-    const unit = cur && this.unitAt(cur)
+    const unit = cur && this.place.unitAt(cur)
     if (!cur || !pl || !unit) return null
     return { kind: 'selection', pages: [cur.page], text: unit.text, rects: unitRects(cur.page, pl, unit) }
   }
@@ -152,7 +148,7 @@ export class ReadingRuler {
   /** Put the ruler on the first unit near the top of what's on screen. */
   placeAtView(): Promise<void> {
     return this.enqueue(async () => {
-      const target = await this.firstVisibleUnit()
+      const target = await this.place.firstVisible()
       if (target) this.moveTo(target, this.settings.follow === 'fixed')
     })
   }
@@ -170,18 +166,9 @@ export class ReadingRuler {
   /** Move the ruler to the sentence/line under a mouse click. */
   placeAtPoint(clientX: number, clientY: number, pageNumber: number): Promise<void> {
     return this.enqueue(async () => {
-      const view = this.viewer.getPageView(pageNumber - 1)
-      if (!view) return
-      const pl = await this.text.linesOf(pageNumber)
-      const units = await this.text.unitsOf(pageNumber)
-      const k = view.viewport.width / pl.width
-      const box = view.div.getBoundingClientRect()
-      const x = (clientX - box.left - view.div.clientLeft) / k
-      const y = (clientY - box.top - view.div.clientTop) / k
-      // The closest line to the click, then the unit covering that spot on the line.
-      const line = lineAt(pl, x, y)
+      const target = await this.place.cursorAt(pageNumber, clientX, clientY)
       // In "stays put" mode the book slides so the clicked sentence comes to the focus spot.
-      if (line >= 0) this.moveTo({ page: pageNumber, unit: findUnit(units, line, x) }, this.settings.follow === 'fixed')
+      if (target) this.moveTo(target, this.settings.follow === 'fixed')
     })
   }
 
@@ -193,20 +180,16 @@ export class ReadingRuler {
   /** Scroll back to the reading window (e.g. after scrolling away). */
   returnToPosition(): void {
     if (!this.cur) return
-    this.userScrolled = false
+    this.motion.readerScrolled = false
     this.scrollIntoView(this.cur, false)
   }
 
   /** Tell the UI whether the reading window is on screen. Not during our own
    *  scroll animation, so the "back" button doesn't flash while gliding. */
   private reportVisibility(): void {
-    let where: 'visible' | 'above' | 'below' | 'none' = 'none'
-    const g = this.settings.enabled && this.cur ? this.geometry(this.cur) : null
-    if (g) {
-      if (this.motion.ours) return
-      const c = this.container
-      where = g.hole.bottom < c.scrollTop ? 'above' : g.hole.top > c.scrollTop + c.clientHeight ? 'below' : 'visible'
-    }
+    const placed = this.settings.enabled && this.cur ? this.place.where(this.cur) : null
+    if (placed && this.motion.ours) return
+    const where = placed ?? 'none'
     if (where !== this.lastVisibility) {
       this.lastVisibility = where
       this.onVisibility(where)
@@ -215,7 +198,7 @@ export class ReadingRuler {
 
   /** Call after zoom or page-layout changes: bring the reading spot back into place. */
   afterLayoutChange(): void {
-    const following = !this.userScrolled
+    const following = !this.motion.readerScrolled
     this.motion.claimScroll(400) // PDF.js's own re-scroll isn't the reader
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
@@ -233,18 +216,13 @@ export class ReadingRuler {
     return run
   }
 
-  /** The current unit, if its page is loaded. */
-  private unitAt(cur: Cursor): Unit | undefined {
-    return this.text.unitsSync(cur.page)?.[cur.unit]
-  }
-
   private async step(dir: 1 | -1, paragraph: boolean): Promise<void> {
     if (!this.text.numPages) return
     // Unit indexes depend on the step mode; if it changes mid-step, this step is moot.
     const mode = this.settings.step
     // Scrolled away from the ruler yourself? Start again from what's on screen.
-    if (!this.cur || (this.userScrolled && !this.isOnScreen(this.cur))) {
-      const target = await this.firstVisibleUnit()
+    if (!this.cur || (this.motion.readerScrolled && this.place.where(this.cur) !== 'visible')) {
+      const target = await this.place.firstVisible()
       if (target) this.moveTo(target, true)
       return
     }
@@ -252,23 +230,9 @@ export class ReadingRuler {
     if (target && this.settings.step === mode) this.moveTo(target, true)
   }
 
-  private async firstVisibleUnit(): Promise<Cursor | null> {
-    if (!this.text.numPages) return null
-    const viewTop = this.container.scrollTop + this.container.clientHeight * 0.08
-    const start = this.viewer.currentPageNumber
-    for (let page = start; page <= Math.min(start + 2, this.text.numPages); page++) {
-      const units = await this.text.unitsOf(page)
-      for (let i = 0; i < units.length; i++) {
-        const g = this.geometry({ page, unit: i })
-        if (g && g.hole.top >= viewTop) return { page, unit: i }
-      }
-    }
-    return null
-  }
-
   private moveTo(cur: Cursor, scroll: boolean): void {
     this.cur = cur
-    this.userScrolled = false
+    this.motion.readerScrolled = false
     this.draw(true)
     if (scroll) this.scrollIntoView(cur, false)
     const pos = this.position
@@ -278,35 +242,11 @@ export class ReadingRuler {
     if (cur.page > 1) void this.text.linesOf(cur.page - 1)
   }
 
-  // --- Geometry ------------------------------------------------------------------------
-
-  /** Where the paper goes for a cursor, in the scroll container's content coordinates. */
-  private geometry(cur: Cursor): ReturnType<typeof paperBox> | null {
-    const pl = this.text.linesSync(cur.page)
-    const view = this.viewer.getPageView(cur.page - 1)
-    const unit = this.unitAt(cur)
-    if (!pl || !view || !unit) return null
-    const box = view.div.getBoundingClientRect()
-    const cBox = this.container.getBoundingClientRect()
-    const origin = {
-      x: box.left - cBox.left + this.container.scrollLeft + view.div.clientLeft,
-      y: box.top - cBox.top + this.container.scrollTop + view.div.clientTop
-    }
-    return paperBox(pl, unit, origin, view.viewport.width / pl.width) // k = PDF.js zoom, px per page unit
-  }
-
-  private isOnScreen(cur: Cursor): boolean {
-    const g = this.geometry(cur)
-    if (!g) return false
-    const c = this.container
-    return g.hole.bottom > c.scrollTop && g.hole.top < c.scrollTop + c.clientHeight
-  }
-
   // --- Drawing ------------------------------------------------------------------------
 
   /** Redraw at the current position. `animate`: glide there (else jump). */
   private draw(animate: boolean): void {
-    const g = this.settings.enabled && this.cur ? this.geometry(this.cur) : null
+    const g = this.settings.enabled && this.cur ? this.place.paper(this.cur) : null
     this.layer.hidden = !g
     if (!g) {
       this.reportVisibility()
@@ -339,7 +279,7 @@ export class ReadingRuler {
   // --- Scrolling -------------------------------------------------------------------------
 
   private scrollIntoView(cur: Cursor, instant: boolean): void {
-    const g = this.geometry(cur)
+    const g = this.place.paper(cur)
     const to = g && scrollTarget(g.hole, g.text, this.container, this.settings.follow, this.settings.edgeAt)
     if (to) this.motion.scrollTo(to.left, to.top, instant)
   }

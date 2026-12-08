@@ -112,8 +112,15 @@ The line above the input always shows which one the next question will include. 
 ## Other scripts
 
 ```bash
-npm run typecheck   # TypeScript checks for both processes
+npm run typecheck   # TypeScript checks (main, renderer, tests)
 npm run build       # production build into out/
+npm test            # unit tests (Vitest): the pure logic, no Electron needed
+npm run test:e2e    # end-to-end tests (Playwright drives the real app against a fake Claude API)
+npm run coverage    # both suites with coverage, merged into coverage/coverage-final.json
+npx fallow          # code health: dead code, duplication, complexity, boundaries
 ```
+
+The end-to-end tests build the app first and need a display; on Linux without one, run them
+under `xvfb-run -a` (e.g. `xvfb-run -a npm run coverage`).
 
 Dev-only environment variables: `READBUDDY_COMPACT_AT` (prompt tokens before automatic compaction, default 100000) and `READBUDDY_KEEP_CHARS` (how much recent conversation compaction keeps live). Handy for seeing memory work without a 100k-token conversation.
