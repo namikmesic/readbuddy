@@ -13,6 +13,7 @@
 import type { Anchor, ReaderNote } from '../../../shared/api'
 import type { BookText } from '../ai/bookText'
 import type { HighlightLayer } from '../ai/highlights'
+import type { BookView } from '../bookView'
 import { icon } from '../icons'
 import type { SidePanel } from '../panel'
 import { $, onPick } from '../dom'
@@ -30,12 +31,8 @@ const readingOrder = (a: ReaderNote, b: ReaderNote): number =>
   (a.anchor.rects?.[0]?.y ?? -1) - (b.anchor.rects?.[0]?.y ?? -1) ||
   a.createdAt - b.createdAt
 
-/** What the notes need from the book view. */
-interface NotesBook {
-  /** Scroll the book so a content-coordinate y is in view. */
-  scrollToContentY(y: number): void
-  goToPage(page: number): void
-}
+/** What the notes use of the book view: jumping to a note's place. */
+type NotesBook = Pick<BookView, 'scrollToContentY' | 'goToPage'>
 
 /** The note being written or edited. The text lives here, so a redraw doesn't lose it. */
 type Editing =

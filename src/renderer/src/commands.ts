@@ -21,7 +21,7 @@ interface InputParts {
   container: HTMLElement
   hasBook(): boolean
   currentPage(): number
-  ruler: Pick<ReadingRuler, 'currentAnchor' | 'placeAtPoint' | 'next' | 'prev' | 'nextParagraph' | 'prevParagraph'>
+  ruler: Pick<ReadingRuler, 'currentAnchor' | 'placeAtPoint' | 'move'>
   rulerControls: Pick<RulerControls, 'on' | 'toggle' | 'update'>
   zoom: Pick<ZoomControl, 'by' | 'apply'>
   highlights: Pick<HighlightLayer, 'marksAt'>
@@ -62,10 +62,10 @@ export function listenForInput(p: InputParts): void {
       p.selectionBar.hide()
     },
     toggleRuler: () => p.rulerControls.toggle(),
-    nextParagraph: () => void p.ruler.nextParagraph(),
-    prevParagraph: () => void p.ruler.prevParagraph(),
-    next: () => void p.ruler.next(),
-    prev: () => void p.ruler.prev(),
+    nextParagraph: () => void p.ruler.move(1, 'paragraph'),
+    prevParagraph: () => void p.ruler.move(-1, 'paragraph'),
+    next: () => void p.ruler.move(1),
+    prev: () => void p.ruler.move(-1),
     stepLine: () => p.rulerControls.update({ step: 'line' }),
     stepSentence: () => p.rulerControls.update({ step: 'sentence' }),
     stepParagraph: () => p.rulerControls.update({ step: 'paragraph' })

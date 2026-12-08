@@ -34,7 +34,9 @@
 // writing it. The Notes tab is told to reload (ChatNotes.refresh).
 
 import type { AiEvent, Anchor, NoteChange, ToolStep, Turn } from '../../../shared/api'
+import type { BookView } from '../bookView'
 import { icon } from '../icons'
+import type { NotesPanel } from '../notes/notes'
 import type { SidePanel } from '../panel'
 import type { BookText } from './bookText'
 import type { HighlightLayer } from './highlights'
@@ -56,25 +58,12 @@ const pageLabel = (pages: number[]): string => {
   return contiguous ? `pp. ${sorted[0]}–${sorted[sorted.length - 1]}` : `pp. ${sorted.join(', ')}`
 }
 
-/** What the chat needs from the book view. */
-interface ChatBook {
-  /** Pages currently on screen. */
-  visiblePages(): number[]
-  /** Scroll the book so a content-coordinate y is in view. */
-  scrollToContentY(y: number): void
-  /** Show a page (for questions asked about the view). */
-  goToPage(page: number): void
-  /** The book scrolled (at most once per frame). */
-  onScroll(listener: () => void): void
-}
+/** What the chat uses of the book view: pages on screen, jumping to a place, scrolling. */
+type ChatBook = Pick<BookView, 'visiblePages' | 'scrollToContentY' | 'goToPage' | 'onScroll'>
 
-/** What the chat needs from the Notes tab. */
-interface ChatNotes {
-  /** Show one of the reader's notes. */
-  show(id: number): void
-  /** Claude changed the book's notes (or one of its changes was undone): reload them. */
-  refresh(bookId: string): Promise<void>
-}
+/** What the chat uses of the Notes tab: show a note; reload after Claude changed notes
+ *  (or one of its changes was undone). */
+type ChatNotes = Pick<NotesPanel, 'show' | 'refresh'>
 
 export class AiChat {
   private readonly list = $<HTMLDivElement>('chat-messages')

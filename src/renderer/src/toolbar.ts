@@ -3,6 +3,7 @@
 // Esc does too (see keyboard.ts).
 
 import type { Theme } from '../../shared/api'
+import type { BookView } from './bookView'
 import { $, onPick, showPicked } from './dom'
 import { loadSingleKeys, saveSingleKeys } from './storage'
 
@@ -58,7 +59,7 @@ export function applyInitialTheme(): void {
 export class DisplayChoices {
   private theme: Theme = 'system'
 
-  constructor(private readonly book: { readonly layout: number; setLayout(mode: number): void }) {
+  constructor(private readonly book: Pick<BookView, 'layout' | 'setLayout'>) {
     onPick('layout-choice', (v) => book.setLayout(Number(v)))
     onPick('theme-choice', (v) => void window.readbuddy.theme.set(v as Theme))
     window.readbuddy.theme.onChange((t) => this.showTheme(t))
