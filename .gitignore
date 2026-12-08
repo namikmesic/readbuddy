@@ -3,3 +3,8 @@ node_modules/
 out/
 dist/
 .DS_Store
+
+# Tests
+coverage/
+test-results/
+playwright-report/

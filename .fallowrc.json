@@ -3,5 +3,7 @@
   // fallow has no electron-vite plugin. It finds main, preload and index.html from
   // package.json and the HTML itself, but not these two: the renderer's script
   // (index.html loads it) and the build config (so the plugins it imports count as used).
-  "entry": ["src/renderer/src/main.ts", "electron.vite.config.ts"]
+  "entry": ["src/renderer/src/main.ts", "electron.vite.config.ts"],
+  // Measured test coverage for the CRAP scores, from `npm run coverage` (unit + e2e).
+  "health": { "coverage": "coverage/coverage-final.json" }
 }

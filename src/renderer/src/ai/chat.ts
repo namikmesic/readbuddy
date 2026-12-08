@@ -347,7 +347,8 @@ export class AiChat {
       this.afterKey = () => void this.send(question, anchor, threadId)
       this.hasKey = false
       this.render()
-      if (!this.setup.hidden) {
+      // The setup sits inside the empty panel, which a conversation hides.
+      if (!this.empty.hidden && !this.setup.hidden) {
         // The setup is on screen: no pop-up, point at the key field instead.
         this.setupStatus.className = 'setup-status'
         this.setupStatus.textContent = 'Paste your key first. Your question is kept and goes out once you’re connected.'

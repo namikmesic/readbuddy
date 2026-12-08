@@ -15,10 +15,16 @@ const pdfjsAsset = (dir: string) => ({
   rename: { stripBase: 2 } // node_modules/pdfjs-dist/cmaps/x -> pdfjs/cmaps/x
 })
 
+// Test coverage builds (READBUDDY_COVERAGE=1, see scripts/coverage.mjs) embed source maps
+// and skip minifying, so measured coverage maps back to lines in src/.
+const coverage = process.env['READBUDDY_COVERAGE'] === '1'
+const build = coverage ? { sourcemap: 'inline' as const, minify: false } : {}
+
 export default defineConfig({
-  main: {},
-  preload: {},
+  main: { build },
+  preload: { build },
   renderer: {
+    build,
     plugins: [
       viteStaticCopy({
         targets: ['cmaps', 'standard_fonts', 'wasm', 'iccs'].map(pdfjsAsset)
