@@ -41,7 +41,7 @@ function setUp(o: { firstVisible?: Cursor | null; lost?: boolean; whileLoading?:
   }
 }
 
-describe('ReadingCursor', () => {
+describe('ReadingCursor: stepping', () => {
   it('the first step starts from what is on screen', async () => {
     const { cursor, moves } = setUp()
     await cursor.step(1, false)
@@ -74,7 +74,9 @@ describe('ReadingCursor', () => {
     await cursor.step(1, false)
     expect(moves).toEqual(['placed p1 l0'])
   })
+})
 
+describe('ReadingCursor: placing and saving', () => {
   it('nothing on screen, a click off the text, an empty page: no move', async () => {
     const { cursor, moves } = setUp({ firstVisible: null })
     await cursor.placeAtView()
